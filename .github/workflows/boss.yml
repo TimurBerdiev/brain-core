@@ -47,8 +47,8 @@ jobs:
       - name: Test and build
         env:
           BOSS_KEYSTORE_PASSWORD: ${{ secrets.BOSS_KEYSTORE_PASSWORD }}
-          BOSS_GITHUB_APP_CLIENT_ID: ${{ vars.BOSS_GITHUB_APP_CLIENT_ID }}
-          BOSS_GITHUB_APP_SLUG: ${{ vars.BOSS_GITHUB_APP_SLUG }}
+          BOSS_GITHUB_APP_CLIENT_ID: ${{ env.BOSS_KEYSTORE_FILE != '' && vars.BOSS_GITHUB_APP_CLIENT_ID || '' }}
+          BOSS_GITHUB_APP_SLUG: ${{ env.BOSS_KEYSTORE_FILE != '' && vars.BOSS_GITHUB_APP_SLUG || '' }}
         run: |
           if [[ -n "$BOSS_KEYSTORE_FILE" && ( -z "$BOSS_GITHUB_APP_CLIENT_ID" || -z "$BOSS_GITHUB_APP_SLUG" ) ]]; then
             echo "::error::Set BOSS_GITHUB_APP_CLIENT_ID and BOSS_GITHUB_APP_SLUG before publishing Boss."
