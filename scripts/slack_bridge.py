@@ -97,7 +97,13 @@ def parse_slack_task(text, *, default_priority=2):
     # Extract leading or bracketed priority / backlog / ws / repo tokens on the first line
     while True:
         changed = False
-        m = re.match(r"^(?:\[(p[123]|urgent|high|medium|low|backlog)\]|\((p[123]|urgent|high|medium|low|backlog)\)|(p[123]|urgent|low|backlog)\s*[:\-]?)\s+", first, flags=re.IGNORECASE)
+        m = re.match(
+            r"^(?:\[(p[123]|urgent|high|medium|low|backlog)\](?:\s+|$)"
+            r"|\((p[123]|urgent|high|medium|low|backlog)\)(?:\s+|$)"
+            r"|(p[123]|urgent|low|backlog)(?:\s*:\s*|\s+-\s+|\s+|$))",
+            first,
+            flags=re.IGNORECASE,
+        )
         if m:
             tok = (m.group(1) or m.group(2) or m.group(3)).lower()
             if tok == "backlog":
@@ -111,7 +117,7 @@ def parse_slack_task(text, *, default_priority=2):
             first = first[m.end():].strip()
             changed = True
             continue
-        m = re.match(r"^(?:ws:([A-Za-z0-9._-]+)|repo:([A-Za-z0-9._/-]+))\s+", first, flags=re.IGNORECASE)
+        m = re.match(r"^(?:ws:([A-Za-z0-9._-]+)|repo:([A-Za-z0-9._/-]+))(?:\s+|$)", first, flags=re.IGNORECASE)
         if m:
             if m.group(1):
                 ws.append(m.group(1).lower())

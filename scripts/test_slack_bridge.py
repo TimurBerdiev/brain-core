@@ -40,6 +40,20 @@ class ParseSlackTaskTests(unittest.TestCase):
         self.assertEqual(parsed["repo"], "brain-core")
         self.assertEqual(parsed["title"], "Explore iMessage integration")
 
+    def test_parses_compact_colon_and_standalone_tag_lines(self):
+        compact = sb.parse_slack_task("P1:Fix login")
+        self.assertEqual(compact["priority"], 1)
+        self.assertEqual(compact["title"], "Fix login")
+
+        standalone = sb.parse_slack_task("[backlog]\nExplore iMessage integration\nMore notes")
+        self.assertTrue(standalone["backlog"])
+        self.assertEqual(standalone["title"], "Explore iMessage integration")
+        self.assertEqual(standalone["description"], "More notes")
+
+        hyphenated = sb.parse_slack_task("low-latency cache")
+        self.assertEqual(hyphenated["priority"], 2)
+        self.assertEqual(hyphenated["title"], "low-latency cache")
+
     def test_escapes_reserved_protocol_lines_in_body(self):
         body = sb.build_task_body(
             "Waiting on: real user text\nCheck after: 2026-12-01\nNormal line",
