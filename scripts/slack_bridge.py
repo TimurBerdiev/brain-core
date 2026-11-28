@@ -256,7 +256,7 @@ def create_task_from_slack(
         }
 
     if channel and thread_ts:
-        existing = find_issue_by_thread(channel, thread_ts, repo_name=r, api=api)
+        existing = find_issue_by_thread(channel, thread_ts, repo_name=None, api=api)
         if existing is not None:
             k = task.key(existing)
             return {
@@ -265,7 +265,7 @@ def create_task_from_slack(
                 "ref": task.ref(k),
                 "key": str(k),
                 "number": existing["number"],
-                "repo": task.full(r),
+                "repo": task.full(existing.get("_repo")),
                 "url": issue_url(existing),
                 "title": existing["title"],
                 "priority": task.prio(existing),

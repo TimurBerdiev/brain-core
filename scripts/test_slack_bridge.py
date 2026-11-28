@@ -105,6 +105,34 @@ class CreateTaskTests(unittest.TestCase):
         self.assertTrue(second["duplicate"])
         self.assertEqual(second["ref"], "#15")
 
+    def test_create_deduplicates_slack_thread_across_task_repos(self):
+        existing_in_app = make_issue(
+            number=7,
+            title="Already in app",
+            labels=("ready", "p2"),
+            body=sb.build_task_body("Details", channel="C1", thread_ts="200.300"),
+        )
+        existing_in_app["html_url"] = "https://github.com/TimurBerdiev/app/issues/7"
+        posts = []
+
+        def fake_api(path, method="GET", data=None, paginate=False, repo_name=None):
+            if path.startswith("issues?state=all"):
+                return [dict(existing_in_app)] if repo_name == "app" else []
+            posts.append((method, path, repo_name))
+            raise AssertionError(f"Should not create duplicate: {method} {path} {repo_name}")
+
+        with patch.object(task, "registry", return_value={"app": "TimurBerdiev/app"}), \
+                patch.object(task, "task_repos", return_value=[None, "app"]), \
+                patch.object(task, "full", side_effect=lambda r: "TimurBerdiev/app" if r == "app" else "TimurBerdiev/brain-core"), \
+                patch.object(task, "me", return_value="timurberdiev"):
+            res = sb.create_task_from_slack("Retry in home repo", channel="C1", thread_ts="200.300", api=fake_api)
+
+        self.assertFalse(res["created"])
+        self.assertTrue(res["duplicate"])
+        self.assertEqual(res["ref"], "app#7")
+        self.assertEqual(res["repo"], "TimurBerdiev/app")
+        self.assertEqual(posts, [])
+
 
 class DecisionCardTests(unittest.TestCase):
     def test_parse_card_matches_shared_fixtures(self):
