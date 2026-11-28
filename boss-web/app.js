@@ -323,6 +323,14 @@ async function renderCreate(main, id) {
         render(view);
       }
     } catch (e) {
+      if (client === backend && e.createdIssue) {
+        remember([e.createdIssue]);
+        for (const kind of Object.keys(caches)) caches[kind] = null;
+        taskDraft = {};
+        createError = '';
+        navigate('detail', { issue: e.createdIssue.key, creationWarning: e.message }, view.page === 'create');
+        return;
+      }
       if (client === backend) createError = `${e.message} Your draft is still here. If the connection dropped, check Search before retrying.`;
       if (id === generation) showError(error, createError);
     } finally {
@@ -400,6 +408,7 @@ async function renderDetail(main, id, next) {
   const controls = [button('Back', back), move];
   let issue = initial, comments = [], busy = false, loaded = false, replyPosted = false;
   main.append(heading(initial.title, `Boss · ${initial.ref}`, controls), error, details);
+  if (next.creationWarning) showError(error, next.creationWarning);
 
   function draw() {
     const card = loaded && !replyPosted ? currentCard(issue, comments) : null;
@@ -422,7 +431,7 @@ async function renderDetail(main, id, next) {
     loaded = false;
     reload.disabled = true;
     reload.textContent = 'Loading detail…';
-    showError(error, '');
+    showError(error, next.creationWarning ?? '');
     draw();
     try {
       const detail = await backend.detail(initial);

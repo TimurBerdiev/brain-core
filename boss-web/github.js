@@ -168,7 +168,13 @@ export class GitHub {
         }
       }
     }
-    return fromApi(await this.call(repo, 'issues', { method: 'POST', body }), repo, alias);
+    const issue = fromApi(await this.call(repo, 'issues', { method: 'POST', body }), repo, alias);
+    const missing = [...body.labels.filter(label => !issue.labels.includes(label)),
+      ...body.assignees.filter(login => !issue.assignees.some(assignee => assignee.toLowerCase() === login.toLowerCase()))
+        .map(login => `assignee @${login}`)];
+    if (missing.length) throw Object.assign(new Error(`Created ${issue.ref}, but GitHub did not apply ${missing.join(', ')}. `
+      + 'Fix its labels or assignee on GitHub before worker pickup. Do not create it again.'), { createdIssue: issue });
+    return issue;
   }
 
   async claims(repo, issues) {

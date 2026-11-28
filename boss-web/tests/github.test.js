@@ -62,6 +62,25 @@ test('create reports permission errors without creating an unlabelled issue', as
   await assert.rejects(client.create({ title: 'Task' }), /GitHub 403/);
 });
 
+test('an accepted issue missing assignment or labels is returned as a known-created warning', async t => {
+  let posts = 0;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options.method !== 'POST') return Response.json({ name: url.pathname.split('/').at(-1) });
+    posts++;
+    return Response.json({ ...rawIssue, title: 'Task', assignees: [], labels: [] }, { status: 201 });
+  });
+  const client = new GitHub('owner/brain', 'sample-token');
+  client.registryLoaded = true;
+  client.owner = 'owner';
+  await assert.rejects(client.create({ title: 'Task' }), error => {
+    assert.equal(error.createdIssue.number, 42);
+    assert.match(error.message, /Created #42.*ready, p2, assignee @owner/);
+    assert.match(error.message, /Do not create it again/);
+    return true;
+  });
+  assert.equal(posts, 1);
+});
+
 test('workspace discovery, issue paging, fresh card reply and authenticated image transport', async t => {
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
