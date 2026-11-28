@@ -21,6 +21,7 @@ let backend = demo ? new Demo() : localDogfood ? new GitHub('local/boss', '', { 
 let view, generation = 0, searchQuery = '', completedOpen = false;
 let filter = new Set(settings.filter ?? []), showEveryone = Boolean(settings.showEveryone);
 let owner = '', toast = '';
+let taskDraft = {}, creating = false, createError = '';
 const caches = { queue: null, completed: null, search: null };
 const known = new Map();
 const blobs = new Set();
@@ -74,6 +75,8 @@ function resetWorkspace() {
   completedOpen = false;
   filter = new Set();
   showEveryone = false;
+  taskDraft = {};
+  createError = '';
 }
 
 function navigate(page, extra = {}, replace = false) {
@@ -83,7 +86,7 @@ function navigate(page, extra = {}, replace = false) {
 }
 
 function back() {
-  if (view.page === 'detail' || (backend && ['settings', 'search'].includes(view.page))) history.back();
+  if (view.page === 'detail' || (backend && ['settings', 'search', 'create'].includes(view.page))) history.back();
   else navigate(backend ? 'queue' : 'settings', {}, true);
 }
 
@@ -131,6 +134,7 @@ function render(next) {
   if (next.page === 'settings') renderSettings(main, renderId);
   else if (next.page === 'search') renderSearch(main, renderId);
   else if (next.page === 'detail') renderDetail(main, renderId, next);
+  else if (next.page === 'create') renderCreate(main, renderId);
   else renderQueue(main, renderId);
 }
 
@@ -210,6 +214,7 @@ function renderQueue(main, id) {
   toast = '';
   main.append(heading('Tasks', demo ? 'Boss · Sample workspace' : localDogfood ? 'Boss · Local dogfood'
     : `Boss · ${backend.home}`, [search, setup]),
+    button('New task', () => navigate('create'), { class: 'primary new-task' }),
     ...(done ? [status(done)] : []), error, notices, content);
 
   function draw() {
@@ -278,6 +283,78 @@ function renderQueue(main, id) {
   else draw();
 }
 
+async function renderCreate(main, id) {
+  const client = backend;
+  const title = el('input', { name: 'title', required: '', maxlength: 256, value: taskDraft.title ?? '',
+    placeholder: 'What needs to get done?' });
+  const description = el('textarea', { name: 'description', rows: 6, maxlength: 60000,
+    placeholder: 'Goal, context, and what done looks like' }, taskDraft.description ?? '');
+  const priority = el('select', { name: 'priority' }, ['p1', 'p2', 'p3'].map(value =>
+    el('option', { value }, `${value.toUpperCase()}${value === 'p2' ? ' · Default' : ''}`)));
+  priority.value = taskDraft.priority ?? 'p2';
+  const repo = el('select', { name: 'task-repo', disabled: '' });
+  const error = alert();
+  showError(error, createError);
+  const submit = primary(creating ? 'Creating…' : 'Create task', { disabled: '' });
+  const cancel = button('Cancel', back, { disabled: creating ? '' : null });
+  const inputs = [title, description, priority, repo];
+  if (creating) for (const input of inputs) input.disabled = true;
+  const saveDraft = () => { taskDraft = { title: title.value, description: description.value,
+    priority: priority.value, repo: repo.value }; };
+  for (const input of inputs) input.addEventListener('input', saveDraft);
+  const form = el('form', { class: 'stack', on: { submit: async event => {
+    event.preventDefault();
+    if (creating || submit.disabled) return;
+    saveDraft();
+    creating = true;
+    submit.textContent = 'Creating…';
+    for (const control of [...inputs, submit, cancel]) control.disabled = true;
+    showError(error, '');
+    createError = '';
+    try {
+      const issue = await client.create(taskDraft);
+      if (client !== backend) return;
+      remember([issue]);
+      for (const kind of Object.keys(caches)) caches[kind] = null;
+      taskDraft = {};
+      if (view.page === 'create') navigate('detail', { issue: issue.key }, true);
+      else if (view.page === 'queue') {
+        toast = `Created ${issue.ref}.`;
+        render(view);
+      }
+    } catch (e) {
+      if (client === backend && e.createdIssue) {
+        remember([e.createdIssue]);
+        for (const kind of Object.keys(caches)) caches[kind] = null;
+        taskDraft = {};
+        createError = '';
+        navigate('detail', { issue: e.createdIssue.key, creationWarning: e.message }, view.page === 'create');
+        return;
+      }
+      if (client === backend) createError = `${e.message} Your draft is still here. If the connection dropped, check Search before retrying.`;
+      if (id === generation) showError(error, createError);
+    } finally {
+      creating = false;
+      for (const control of [...inputs, submit, cancel]) control.disabled = false;
+      submit.textContent = 'Create task';
+      if (id !== generation && client === backend && view.page === 'create') render(view);
+    }
+  } } }, formField('Repository', repo), formField('Title', title), formField('Description', description),
+  formField('Priority', priority), caption('Created as Ready for your worker to pick up.'), error,
+  el('div', { class: 'actions' }, cancel, submit));
+  main.append(heading('New task', demo ? 'Boss · Sample workspace' : `Boss · ${client.home}`), panel(form));
+  try {
+    const targets = await client.createTargets();
+    if (id !== generation) return;
+    repo.replaceChildren(...targets.map(target => el('option', { value: target.repo }, target.name)));
+    repo.value = targets.some(target => target.repo === taskDraft.repo) ? taskDraft.repo : '';
+    repo.disabled = creating;
+    submit.disabled = creating;
+  } catch (e) {
+    if (id === generation) showError(error, `${e.message} Return to Tasks and refresh, then try again.`);
+  }
+}
+
 function renderSearch(main, id) {
   const field = el('input', { type: 'search', id: 'task-search', value: searchQuery, placeholder: '#42, site#38, or keywords',
     on: { input: event => { searchQuery = event.target.value; draw(); } } });
@@ -331,6 +408,7 @@ async function renderDetail(main, id, next) {
   const controls = [button('Back', back), move];
   let issue = initial, comments = [], busy = false, loaded = false, replyPosted = false;
   main.append(heading(initial.title, `Boss · ${initial.ref}`, controls), error, details);
+  if (next.creationWarning) showError(error, next.creationWarning);
 
   function draw() {
     const card = loaded && !replyPosted ? currentCard(issue, comments) : null;
@@ -353,7 +431,7 @@ async function renderDetail(main, id, next) {
     loaded = false;
     reload.disabled = true;
     reload.textContent = 'Loading detail…';
-    showError(error, '');
+    showError(error, next.creationWarning ?? '');
     draw();
     try {
       const detail = await backend.detail(initial);

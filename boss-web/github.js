@@ -1,5 +1,5 @@
 import { load, CORE_SCHEMA } from './vendor/js-yaml.mjs';
-import { apiImageUrl, belongsTo, claimHolder, issueModel, ownerOf, statusChange, taskReposOf } from './model.js';
+import { apiImageUrl, belongsTo, claimHolder, issueModel, newTask, ownerOf, statusChange, taskReposOf } from './model.js';
 
 const API = 'https://api.github.com';
 export function isLoopback(location) {
@@ -141,6 +141,40 @@ export class GitHub {
     const isWait = e => ['input-needed', 'in-review'].includes(e.label?.name);
     return events.filter(e => e.event === 'labeled' && isWait(e))
       .reduce((latest, e) => e.created_at > latest ? e.created_at : latest, '');
+  }
+
+  async createTargets() {
+    const warnings = await this.refreshRegistry();
+    if (warnings.length) throw new Error(warnings.join(' '));
+    return [{ repo: '', name: this.home }, ...[...this.repos].map(([alias, repo]) => ({ repo, name: `${alias} · ${repo}` }))];
+  }
+
+  async create(input) {
+    if (!this.registryLoaded || !this.owner) await this.createTargets();
+    const repo = input.repo || '';
+    const alias = repo ? [...this.repos].find(([, value]) => value === repo)?.[0] : '';
+    if (repo && !alias) throw new Error('Choose a connected task repository.');
+    const body = newTask(input, this.owner);
+    // GitHub silently ignores unknown issue labels, so ensure pickup and priority survive creation.
+    for (const name of body.labels) {
+      try { await this.call(repo, `labels/${name}`); }
+      catch (error) {
+        if (error.status !== 404) throw error;
+        try { await this.call(repo, 'labels', { method: 'POST', body: { name,
+          color: name === 'ready' ? '1d76db' : ({ p1: 'b60205', p2: 'fbca04', p3: 'c5def5' })[name] } }); }
+        catch (creationError) {
+          if (creationError.status !== 422) throw creationError;
+          await this.call(repo, `labels/${name}`); // Another client may have created it first.
+        }
+      }
+    }
+    const issue = fromApi(await this.call(repo, 'issues', { method: 'POST', body }), repo, alias);
+    const missing = [...body.labels.filter(label => !issue.labels.includes(label)),
+      ...body.assignees.filter(login => !issue.assignees.some(assignee => assignee.toLowerCase() === login.toLowerCase()))
+        .map(login => `assignee @${login}`)];
+    if (missing.length) throw Object.assign(new Error(`Created ${issue.ref}, but GitHub did not apply ${missing.join(', ')}. `
+      + 'Fix its labels or assignee on GitHub before worker pickup. Do not create it again.'), { createdIssue: issue });
+    return issue;
   }
 
   async claims(repo, issues) {
