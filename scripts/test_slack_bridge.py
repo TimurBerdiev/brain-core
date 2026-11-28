@@ -147,6 +147,26 @@ class CreateTaskTests(unittest.TestCase):
         self.assertEqual(res["repo"], "TimurBerdiev/app")
         self.assertEqual(posts, [])
 
+    def test_find_issue_by_thread_ignores_untrusted_issues_in_shared_repo(self):
+        spoofed = make_issue(
+            number=99,
+            title="Spoofed issue",
+            labels=("ready", "p2"),
+            body=sb.build_task_body("Spoof", channel="C1", thread_ts="999.111"),
+            assignees=(),
+        )
+
+        def fake_api(path, method="GET", data=None, paginate=False, repo_name=None):
+            if path.startswith("issues?state=all"):
+                return [dict(spoofed)] if repo_name == "shared" else []
+            raise AssertionError(path)
+
+        with patch.object(task, "task_repos", return_value=[None, "shared"]), \
+                patch.object(task, "pickup", side_effect=lambda r: "assigned" if r == "shared" else "all"), \
+                patch.object(task, "me", return_value="timurberdiev"):
+            found = sb.find_issue_by_thread("C1", "999.111", api=fake_api)
+        self.assertIsNone(found)
+
 
 class DecisionCardTests(unittest.TestCase):
     def test_parse_card_matches_shared_fixtures(self):
@@ -247,6 +267,7 @@ class ReplyWritebackTests(unittest.TestCase):
             raise AssertionError((k, sub, method))
 
         with patch.object(task, "task_repos", return_value=[None]), \
+                patch.object(task, "me", return_value="timurberdiev"), \
                 patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
             res = sb.write_reply_to_github(
                 "Yes — looks great",

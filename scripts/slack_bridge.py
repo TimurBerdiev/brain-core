@@ -196,7 +196,8 @@ def find_issue_by_thread(channel, thread_ts, *, repo_name=None, api=task.api):
         for item in items:
             if "pull_request" not in item and marker in (item.get("body") or ""):
                 item["_repo"] = r
-                return item
+                if task.mine(item):
+                    return item
     return None
 
 
