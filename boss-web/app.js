@@ -21,7 +21,7 @@ let backend = demo ? new Demo() : localDogfood ? new GitHub('local/boss', '', { 
 let view, generation = 0, searchQuery = '', completedOpen = false;
 let filter = new Set(settings.filter ?? []), showEveryone = Boolean(settings.showEveryone);
 let owner = '', toast = '';
-let taskDraft = {}, creating = false;
+let taskDraft = {}, creating = false, createError = '';
 const caches = { queue: null, completed: null, search: null };
 const known = new Map();
 const blobs = new Set();
@@ -76,6 +76,7 @@ function resetWorkspace() {
   filter = new Set();
   showEveryone = false;
   taskDraft = {};
+  createError = '';
 }
 
 function navigate(page, extra = {}, replace = false) {
@@ -291,11 +292,13 @@ async function renderCreate(main, id) {
   const priority = el('select', { name: 'priority' }, ['p1', 'p2', 'p3'].map(value =>
     el('option', { value }, `${value.toUpperCase()}${value === 'p2' ? ' · Default' : ''}`)));
   priority.value = taskDraft.priority ?? 'p2';
-  const repo = el('select', { name: 'task-repo', required: '', disabled: '' });
+  const repo = el('select', { name: 'task-repo', disabled: '' });
   const error = alert();
+  showError(error, createError);
   const submit = primary(creating ? 'Creating…' : 'Create task', { disabled: '' });
-  const cancel = button('Cancel', back);
+  const cancel = button('Cancel', back, { disabled: creating ? '' : null });
   const inputs = [title, description, priority, repo];
+  if (creating) for (const input of inputs) input.disabled = true;
   const saveDraft = () => { taskDraft = { title: title.value, description: description.value,
     priority: priority.value, repo: repo.value }; };
   for (const input of inputs) input.addEventListener('input', saveDraft);
@@ -307,19 +310,26 @@ async function renderCreate(main, id) {
     submit.textContent = 'Creating…';
     for (const control of [...inputs, submit, cancel]) control.disabled = true;
     showError(error, '');
+    createError = '';
     try {
       const issue = await client.create(taskDraft);
       if (client !== backend) return;
       remember([issue]);
       for (const kind of Object.keys(caches)) caches[kind] = null;
       taskDraft = {};
-      if (id === generation) navigate('detail', { issue: issue.key }, true);
+      if (view.page === 'create') navigate('detail', { issue: issue.key }, true);
+      else if (view.page === 'queue') {
+        toast = `Created ${issue.ref}.`;
+        render(view);
+      }
     } catch (e) {
-      if (id === generation) showError(error, `${e.message} Your draft is still here. If the connection dropped, check Search before retrying.`);
+      if (client === backend) createError = `${e.message} Your draft is still here. If the connection dropped, check Search before retrying.`;
+      if (id === generation) showError(error, createError);
     } finally {
       creating = false;
       for (const control of [...inputs, submit, cancel]) control.disabled = false;
       submit.textContent = 'Create task';
+      if (id !== generation && client === backend && view.page === 'create') render(view);
     }
   } } }, formField('Repository', repo), formField('Title', title), formField('Description', description),
   formField('Priority', priority), caption('Created as Ready for your worker to pick up.'), error,
@@ -330,7 +340,7 @@ async function renderCreate(main, id) {
     if (id !== generation) return;
     repo.replaceChildren(...targets.map(target => el('option', { value: target.repo }, target.name)));
     repo.value = targets.some(target => target.repo === taskDraft.repo) ? taskDraft.repo : '';
-    repo.disabled = false;
+    repo.disabled = creating;
     submit.disabled = creating;
   } catch (e) {
     if (id === generation) showError(error, `${e.message} Return to Tasks and refresh, then try again.`);
