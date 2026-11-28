@@ -195,6 +195,10 @@ class ReplyWritebackTests(unittest.TestCase):
             {"kind": "answer", "choice": "Pop", "note": "cleanest on phone"},
         )
         self.assertEqual(
+            sb.parse_slack_reply("Ask Legal — check GDPR first", options=["Ask Legal", "Ship Now"]),
+            {"kind": "answer", "choice": "Ask Legal", "note": "check GDPR first"},
+        )
+        self.assertEqual(
             sb.parse_slack_reply("Go with option 2 after lunch"),
             {"kind": "answer", "choice": "", "note": "Go with option 2 after lunch"},
         )

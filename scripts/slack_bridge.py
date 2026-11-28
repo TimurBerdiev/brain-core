@@ -480,6 +480,13 @@ def parse_slack_reply(text, options=None):
     if not raw:
         raise ValueError("Reply text is empty.")
 
+    # Check custom card options first (longest first so prefixes like "Ask Legal" win over Ask:)
+    opts = list(options or [])
+    for opt in sorted(opts, key=len, reverse=True):
+        m = re.match(rf"^{re.escape(opt)}(?:\s*[:\-—,.]|\s+|$)(.*)$", raw, flags=re.IGNORECASE | re.DOTALL)
+        if m:
+            return {"kind": "answer", "choice": opt, "note": m.group(1).strip()}
+
     # Explicit Ask / follow-up question
     m_ask = re.match(r"^(?:ask\b\s*[:\-—,]?\s*|\?\s+)(.*)$", raw, flags=re.IGNORECASE | re.DOTALL)
     if m_ask:
@@ -487,13 +494,6 @@ def parse_slack_reply(text, options=None):
         if not q_text:
             raise ValueError("Ask reply needs a question after 'Ask:'.")
         return {"kind": "question", "choice": "", "note": q_text}
-
-    # Check custom card options first (longest first so prefixes don't collide)
-    opts = list(options or [])
-    for opt in sorted(opts, key=len, reverse=True):
-        m = re.match(rf"^{re.escape(opt)}(?:\s*[:\-—,.]|\s+|$)(.*)$", raw, flags=re.IGNORECASE | re.DOTALL)
-        if m:
-            return {"kind": "answer", "choice": opt, "note": m.group(1).strip()}
 
     # Default Yes / No choices when no custom options override them
     if not opts:
