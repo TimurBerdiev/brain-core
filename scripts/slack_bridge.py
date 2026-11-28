@@ -339,6 +339,8 @@ def create_task_from_slack(
         if existing is not None:
             k = task.key(existing)
             card_info = extract_slack_card(existing.get("body"))
+            st = effective_status(existing)
+            existing_comments = issue_comments(k, api=api) if st == "input-needed" else None
             return {
                 "created": False,
                 "duplicate": True,
@@ -349,10 +351,15 @@ def create_task_from_slack(
                 "url": issue_url(existing),
                 "title": existing["title"],
                 "priority": task.prio(existing),
-                "status": effective_status(existing),
+                "status": st,
                 "assignees": task.assignees(existing),
                 "slack_card": {"channel": card_info[0], "ts": card_info[1]} if card_info else None,
-                "live_card": render_hybrid_update(existing, "created", note="Already tracked from this thread.")["live_card"],
+                "live_card": render_hybrid_update(
+                    existing,
+                    "created",
+                    comments=existing_comments,
+                    note="Already tracked from this thread.",
+                )["live_card"],
                 "slack_message": render_progress_message(existing, "created", note="Already tracked from this thread."),
             }
 

@@ -522,6 +522,39 @@ class HybridHistoryModelTests(unittest.TestCase):
         self.assertIsNotNone(found)
         self.assertEqual(found["number"], 19)
 
+    def test_duplicate_create_preserves_custom_decision_options_on_live_card(self):
+        existing = make_issue(
+            20,
+            "Waiting decision",
+            ("input-needed", "p1"),
+            body=sb.build_task_body("Pick option", channel="C123", thread_ts="600.1", card_ts="600.1"),
+        )
+        decision_comments = [
+            {"body": "<!-- card -->\n### Pick rollout path?\nOptions: Canary | Full\nRecommend: Canary\n- Safer"}
+        ]
+
+        def fake_api(path, method="GET", data=None, paginate=False, repo_name=None):
+            if path == "issues?state=all&per_page=100":
+                return [existing]
+            if path == "issues/20/comments?per_page=100":
+                return decision_comments
+            raise AssertionError((path, method))
+
+        with (
+            patch.object(task, "registry", return_value={}),
+            patch.object(task, "task_repos", return_value=[None]),
+            patch.object(task, "me", return_value="timurberdiev"),
+            patch.object(task, "mine", return_value=True),
+            patch.object(task, "full", return_value="TimurBerdiev/brain-core"),
+        ):
+            res = sb.create_task_from_slack("Pick option", channel="C123", thread_ts="600.1", api=fake_api)
+
+        self.assertTrue(res["duplicate"])
+        rendered = json.dumps(res["live_card"]["message"]["blocks"], ensure_ascii=False)
+        self.assertIn("Canary", rendered)
+        self.assertIn("Full", rendered)
+        self.assertNotIn("`Yes`", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()
