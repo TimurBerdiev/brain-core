@@ -11,7 +11,10 @@ export function newTask({ title, description = '', priority = 'p2' }, owner) {
   if (!['p1', 'p2', 'p3'].includes(priority)) throw new Error('Choose P1, P2, or P3.');
   if (description.length > 60000) throw new Error('Keep the description under 60,000 characters.');
   if (!owner) throw new Error('Could not identify the task owner. Refresh your workspace and try again.');
-  return { title, body: `## Goal\n\n${description.trim()}\n\n## Done when\n\n## Plan\n\n## Next\n`,
+  // These line prefixes are task protocol fields, even inside Goal. Quote literal description text
+  // so Boss, Android, and task.py status changes cannot interpret or erase it as task metadata.
+  const goal = description.trim().replace(/^(Waiting on|Check after):/gm, '> $&');
+  return { title, body: `## Goal\n\n${goal}\n\n## Done when\n\n## Plan\n\n## Next\n`,
     labels: ['ready', priority], assignees: [owner] };
 }
 

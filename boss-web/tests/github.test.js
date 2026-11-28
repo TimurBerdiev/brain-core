@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GitHub } from '../github.js';
-import { newTask } from '../model.js';
+import { issueModel, newTask, statusChange } from '../model.js';
 
 const rawIssue = { number: 42, title: 'Plan the launch', body: 'Waiting on: A decision\n\nCurrent details.',
   labels: [{ name: 'input-needed' }, { name: 'ws:ops' }], state: 'open', updated_at: '2026-11-25T10:00:00Z',
@@ -20,6 +20,16 @@ test('new tasks validate input before writing and use the worker task format', (
     assert.throws(() => newTask(input, 'owner'));
   }
   assert.throws(() => newTask({ title: 'Task' }, ''), /task owner/);
+});
+
+test('description lines resembling task metadata survive moves and answers', () => {
+  const data = newTask({ title: 'Task', description: 'Waiting on: a delivery\nCheck after: next week' }, 'owner');
+  const issue = issueModel({ number: 1, ...data });
+  assert.equal(issue.waitingOn, '');
+  const held = statusChange(issue, 'on-hold', 'Approval', '2026-12-01');
+  const resumed = statusChange(issueModel({ ...issue, ...held }), 'ready');
+  assert.equal(resumed.body, data.body);
+  assert.match(resumed.body, /> Waiting on: a delivery\n> Check after: next week/);
 });
 
 test('create discovers connected task repos, ensures labels, and assigns a real issue to the owner', async t => {
