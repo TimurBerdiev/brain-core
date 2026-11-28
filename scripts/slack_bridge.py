@@ -536,6 +536,13 @@ def format_reply_comment(kind, question, choice, note, *, reply_ts=None, user=No
     return "\n".join(parts).strip()
 
 
+def issue_comments(k, *, api=task.api):
+    """Fetch all comments for task k across all pages."""
+    r, n = task.split(k)
+    kw = {"repo_name": r} if r else {}
+    return api(f"issues/{n}/comments?per_page=100", paginate=True, **kw) or []
+
+
 def write_reply_to_github(
     text,
     *,
@@ -561,7 +568,7 @@ def write_reply_to_github(
     else:
         raise SystemExit("Provide a task ref or --channel and --thread-ts")
 
-    comments = iapi(k, "/comments?per_page=100") or []
+    comments = issue_comments(k, api=api)
     if reply_ts:
         marker = slack_reply_marker(reply_ts)
         if any(marker in (c.get("body") or "") for c in comments):
@@ -736,7 +743,7 @@ def main():
     elif a.cmd == "render-card":
         k = task.parse_ref(a.ref)
         issue = task.iapi(k)
-        comments = task.iapi(k, "/comments?per_page=100") or []
+        comments = issue_comments(k)
         card = current_card(issue, comments)
         if card is None:
             raise SystemExit(f"{task.ref(k)} is not input-needed (status: {task.status(issue, {})})")

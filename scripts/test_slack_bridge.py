@@ -213,14 +213,17 @@ class ReplyWritebackTests(unittest.TestCase):
         posted = []
         status_calls = []
 
+        paginate_calls = []
+
         def fake_api(path, method="GET", data=None, paginate=False, repo_name=None):
             if path.startswith("issues?state=all"):
                 return [issue]
+            if path == "issues/11/comments?per_page=100":
+                paginate_calls.append(paginate)
+                return list(comments)
             raise AssertionError(path)
 
         def fake_iapi(k, sub="", method="GET", data=None):
-            if sub.startswith("/comments") and method == "GET":
-                return list(comments)
             if sub == "/comments" and method == "POST":
                 posted.append(data["body"])
                 comments.append({"body": data["body"]})
@@ -261,6 +264,7 @@ class ReplyWritebackTests(unittest.TestCase):
         self.assertIn("looks great", posted[0])
         self.assertIn("<!-- slack-reply: ts=10.99 -->", posted[0])
         self.assertEqual(status_calls, [(11, "ready")])
+        self.assertEqual(paginate_calls, [True, True])
         self.assertFalse(dup["recorded"])
         self.assertTrue(dup["duplicate"])
 
@@ -274,9 +278,12 @@ class ReplyWritebackTests(unittest.TestCase):
                 posted = []
                 status_calls = []
 
-                def fake_iapi(k, sub="", method="GET", data=None):
-                    if sub.startswith("/comments") and method == "GET":
+                def fake_api(path, method="GET", data=None, paginate=False, repo_name=None):
+                    if path == "issues/11/comments?per_page=100":
                         return []
+                    raise AssertionError(path)
+
+                def fake_iapi(k, sub="", method="GET", data=None):
                     if sub == "" and method == "GET":
                         return closed_or_other
                     posted.append((sub, method, data))
@@ -287,6 +294,7 @@ class ReplyWritebackTests(unittest.TestCase):
                         sb.write_reply_to_github(
                             "Yes",
                             task_ref="11",
+                            api=fake_api,
                             iapi=fake_iapi,
                             set_status=lambda iss, st: status_calls.append(st),
                         )
