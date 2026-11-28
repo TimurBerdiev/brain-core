@@ -1,0 +1,13 @@
+#!/bin/bash
+# Slack interface CLI for Brain Core: create prioritized tasks from Slack messages,
+# render thread progress and native Block Kit decision cards, write answers back to
+# GitHub Issues so agents resume, and generate the #brain work tracker canvas.
+#
+#   scripts/slack-bridge.sh parse-message --text "P1: Fix login"
+#   scripts/slack-bridge.sh create --text "P1: Fix login" --channel C... --thread-ts 123.456 [--permalink URL]
+#   scripts/slack-bridge.sh render-progress <ref> --event claimed --agent devin --note "..."
+#   scripts/slack-bridge.sh render-card <ref> [--mode display|interactive]
+#   scripts/slack-bridge.sh reply [<ref>] --text "Yes — ship it" [--channel C... --thread-ts 123.456] [--reply-ts 123.789]
+#   scripts/slack-bridge.sh resolve-thread --channel C... --thread-ts 123.456
+#   scripts/slack-bridge.sh render-tracker [--owner Timur]
+exec python3 "$( dirname "${BASH_SOURCE[0]}" )/slack_bridge.py" "$@"
