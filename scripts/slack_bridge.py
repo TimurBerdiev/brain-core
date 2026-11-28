@@ -150,7 +150,7 @@ def parse_slack_task(text, *, default_priority=2):
         return " ".join(kept).strip()
 
     title = _pull_inline(first)
-    if not title and rest_lines:
+    while not title and rest_lines:
         title = rest_lines[0].strip()
         rest_lines = rest_lines[1:]
     if not title:

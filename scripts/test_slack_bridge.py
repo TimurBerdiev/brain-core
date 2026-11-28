@@ -62,6 +62,11 @@ class ParseSlackTaskTests(unittest.TestCase):
         self.assertTrue(backlog_dash["backlog"])
         self.assertEqual(backlog_dash["title"], "Explore integration")
 
+        blank_after_tag = sb.parse_slack_task("[backlog]\n\nExplore after blank line\nBody text")
+        self.assertTrue(blank_after_tag["backlog"])
+        self.assertEqual(blank_after_tag["title"], "Explore after blank line")
+        self.assertEqual(blank_after_tag["description"], "Body text")
+
     def test_escapes_reserved_protocol_lines_in_body(self):
         body = sb.build_task_body(
             "Waiting on: real user text\nCheck after: 2026-12-01\nNormal line",
