@@ -17,9 +17,14 @@ import task  # noqa: E402
 ANSWER = "<!-- answer -->"
 QUESTION = "<!-- question -->"
 SLACK_THREAD_RE = re.compile(r"<!--\s*slack-thread:\s*channel=([^\s>]+)\s+ts=([^\s>]+)\s*-->")
+SLACK_CARD_RE = re.compile(r"<!--\s*slack-card:\s*channel=([^\s>]+)\s+ts=([^\s>]+)\s*-->")
 SLACK_REPLY_RE = re.compile(r"<!--\s*slack-reply:\s*ts=([^\s>]+)\s*-->")
 HEADER_MAX = 150
 SECTION_MAX = 3000
+
+MILESTONE_EVENTS = frozenset({"claimed", "blocked", "decision_answered", "completed", "dropped"})
+ROUTINE_EVENTS = frozenset({"created", "log", "status"})
+ALL_EVENTS = MILESTONE_EVENTS | ROUTINE_EVENTS
 
 _YES_WORDS = ("yes", "approve", "approved", "lgtm", "ship it")
 _NO_WORDS = ("no", "reject", "rejected", "decline", "declined")
@@ -27,6 +32,10 @@ _NO_WORDS = ("no", "reject", "rejected", "decline", "declined")
 
 def slack_thread_marker(channel, thread_ts):
     return f"<!-- slack-thread: channel={channel} ts={thread_ts} -->"
+
+
+def slack_card_marker(channel, card_ts):
+    return f"<!-- slack-card: channel={channel} ts={card_ts} -->"
 
 
 def slack_reply_marker(reply_ts):
@@ -37,6 +46,41 @@ def extract_slack_thread(body):
     """Return (channel, thread_ts) from an issue body, or None."""
     m = SLACK_THREAD_RE.search(body or "")
     return (m.group(1), m.group(2)) if m else None
+
+
+def extract_slack_card(body):
+    """Return (channel, card_ts) of the live Slack task card from an issue body, or None."""
+    m = SLACK_CARD_RE.search(body or "")
+    return (m.group(1), m.group(2)) if m else None
+
+
+def upsert_slack_card_marker(body, channel, card_ts):
+    """Insert or replace the live Slack task card marker in a GitHub issue body."""
+    marker = slack_card_marker(channel, card_ts)
+    text = body or ""
+    if SLACK_CARD_RE.search(text):
+        return SLACK_CARD_RE.sub(lambda _m: marker, text, count=1)
+    m_thread = SLACK_THREAD_RE.search(text)
+    if m_thread:
+        end = m_thread.end()
+        return text[:end] + "\n" + marker + text[end:]
+    return f"{marker}\n\n{text}".strip() if text.strip() else marker
+
+
+def is_milestone_event(event):
+    """Return True when an event should append a milestone reply in the Slack thread."""
+    return event in MILESTONE_EVENTS
+
+
+def effective_status(issue, *, claims=None, event=None):
+    """Resolve an issue's display status, accounting for closed state and lifecycle events."""
+    if event == "completed":
+        return "done"
+    if event == "dropped":
+        return "dropped"
+    if issue.get("state") == "closed":
+        return "dropped" if issue.get("state_reason") == "not_planned" else "done"
+    return task.status(issue, claims or {})
 
 
 def truncate(text, limit):
@@ -171,10 +215,15 @@ def parse_slack_task(text, *, default_priority=2):
     }
 
 
-def build_task_body(description="", *, channel=None, thread_ts=None, permalink=None):
+def build_task_body(description="", *, channel=None, thread_ts=None, card_ts=None, permalink=None):
     parts = []
+    markers = []
     if channel and thread_ts:
-        parts.append(slack_thread_marker(channel, thread_ts))
+        markers.append(slack_thread_marker(channel, thread_ts))
+    if channel and card_ts:
+        markers.append(slack_card_marker(channel, card_ts))
+    if markers:
+        parts.append("\n".join(markers))
     goal_lines = []
     escaped = escape_reserved_lines(description)
     if escaped:
@@ -185,6 +234,24 @@ def build_task_body(description="", *, channel=None, thread_ts=None, permalink=N
     body_sections = f"## Goal\n\n{goal}\n\n## Done when\n\n## Plan\n\n## Next\n" if goal else task.BODY
     parts.append(body_sections)
     return "\n\n".join(parts)
+
+
+def link_slack_card(task_ref, channel, card_ts, *, iapi=task.iapi):
+    """Persist the live Slack task card (channel, card_ts) on the GitHub issue body."""
+    k = task.parse_ref(task_ref)
+    issue = iapi(k)
+    old_body = issue.get("body") or ""
+    new_body = upsert_slack_card_marker(old_body, channel, card_ts)
+    updated = new_body != old_body
+    if updated:
+        iapi(k, "", "PATCH", {"body": new_body})
+    return {
+        "ref": task.ref(k),
+        "number": issue["number"],
+        "url": issue_url(issue),
+        "slack_card": {"channel": channel, "ts": card_ts},
+        "updated": updated,
+    }
 
 
 def find_issue_by_thread(channel, thread_ts, *, repo_name=None, api=task.api):
@@ -214,6 +281,7 @@ def create_task_from_slack(
     *,
     channel=None,
     thread_ts=None,
+    card_ts=None,
     permalink=None,
     priority=None,
     ws=None,
@@ -241,7 +309,7 @@ def create_task_from_slack(
     assignees = [owner] if owner else []
     status_name = "backlog" if is_backlog else "ready"
     labels = [status_name, f"p{prio}"] + [f"ws:{w}" for w in workstreams]
-    body = build_task_body(parsed["description"], channel=channel, thread_ts=thread_ts, permalink=permalink)
+    body = build_task_body(parsed["description"], channel=channel, thread_ts=thread_ts, card_ts=card_ts, permalink=permalink)
     payload = {"title": parsed["title"], "body": body, "labels": labels, **({"assignees": assignees} if assignees else {})}
 
     if dry_run:
@@ -260,6 +328,7 @@ def create_task_from_slack(
             "dry_run": True,
             "repo": task.full(r),
             "payload": payload,
+            "live_card": render_hybrid_update(fake_issue, "created")["live_card"],
             "slack_message": render_progress_message(fake_issue, "created"),
         }
 
@@ -267,6 +336,7 @@ def create_task_from_slack(
         existing = find_issue_by_thread(channel, thread_ts, repo_name=None, api=api)
         if existing is not None:
             k = task.key(existing)
+            card_info = extract_slack_card(existing.get("body"))
             return {
                 "created": False,
                 "duplicate": True,
@@ -277,8 +347,10 @@ def create_task_from_slack(
                 "url": issue_url(existing),
                 "title": existing["title"],
                 "priority": task.prio(existing),
-                "status": task.status(existing, {}),
+                "status": effective_status(existing),
                 "assignees": task.assignees(existing),
+                "slack_card": {"channel": card_info[0], "ts": card_info[1]} if card_info else None,
+                "live_card": render_hybrid_update(existing, "created", note="Already tracked from this thread.")["live_card"],
                 "slack_message": render_progress_message(existing, "created", note="Already tracked from this thread."),
             }
 
@@ -305,6 +377,8 @@ def create_task_from_slack(
         "status": status_name,
         "assignees": task.assignees(created),
         "slack_thread": {"channel": channel, "ts": thread_ts} if channel and thread_ts else None,
+        "slack_card": {"channel": channel, "ts": card_ts} if channel and card_ts else None,
+        "live_card": render_hybrid_update(created, "created")["live_card"],
         "slack_message": render_progress_message(created, "created"),
     }
 
@@ -373,12 +447,14 @@ def render_progress_message(issue, event, *, agent=None, note=None):
     ref_str = task.ref(k)
     url = issue_url(issue)
     prio = f"P{task.prio(issue)}"
-    st = "done" if event == "completed" else "dropped" if event == "dropped" else task.status(issue, {})
+    st = effective_status(issue, event=event)
     owners = ", ".join(f"@{a}" for a in task.assignees(issue)) or "unassigned"
 
     titles = {
         "created": f"Task created · {ref_str} ({prio})",
         "claimed": f"In progress · {ref_str} ({prio})",
+        "blocked": f"Blocked · {ref_str} ({st})",
+        "decision_answered": f"Decision answered · {ref_str} ({prio})",
         "status": f"Status updated · {ref_str} ({st})",
         "log": f"Progress update · {ref_str}",
         "completed": f"Completed · {ref_str} ({prio})",
@@ -401,6 +477,182 @@ def render_progress_message(issue, event, *, agent=None, note=None):
     ]
     fallback = f"{headline}: {issue.get('title', '')} ({url})"
     return {"text": fallback, "blocks": blocks}
+
+
+def _latest_comment_note(comments):
+    for c in reversed(comments or []):
+        body = (c.get("body") or "").strip()
+        if not body:
+            continue
+        kind = comment_kind(body)
+        if kind == "card":
+            continue
+        cleaned = re.sub(r"^\s*<!--\s*(?:answer|question)\s*-->\s*", "", body, count=1)
+        cleaned = SLACK_REPLY_RE.sub("", cleaned).strip()
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def render_task_card(issue, *, comments=None, claims=None, event=None, agent=None, note=None, mode="display"):
+    """Render the single live Slack Block Kit task card updated in place for a Brain Core issue."""
+    if mode not in ("display", "interactive"):
+        raise ValueError(f"Unsupported mode: {mode}")
+    k = task.key(issue)
+    ref_str = task.ref(k)
+    url = issue_url(issue)
+    prio = f"P{task.prio(issue)}"
+    claims_map = claims or {}
+    st = effective_status(issue, claims=claims_map, event=event)
+    active_agent = agent or (claims_map[k][2] if task.active_claim(k, claims_map) else None)
+    owners = ", ".join(f"@{a}" for a in task.assignees(issue)) or "unassigned"
+    ws_labels = [l[3:] for l in task.labels(issue) if l.startswith("ws:")]
+
+    if st == "done":
+        header_text = f"Completed · {ref_str} ({prio})"
+    elif st == "dropped":
+        header_text = f"Dropped · {ref_str}"
+    elif st == "input-needed":
+        header_text = f"Decision needed · {ref_str} ({prio})"
+    elif st == "on-hold":
+        header_text = f"On hold · {ref_str} ({prio})"
+    elif st == "backlog":
+        header_text = f"Backlog · {ref_str} ({prio})"
+    elif active_agent or event == "claimed":
+        header_text = f"In progress · {ref_str} ({prio})"
+    else:
+        header_text = f"Ready · {ref_str} ({prio})"
+
+    meta_bits = [f"Status: `{st}`", f"Priority: `{prio}`", f"Owner: {owners}"]
+    if active_agent and st not in ("done", "dropped"):
+        meta_bits.append(f"Agent: `{active_agent}`")
+    if ws_labels:
+        meta_bits.append("Workstream: " + ", ".join(f"`{w}`" for w in ws_labels))
+
+    blocks = [
+        {"type": "header", "text": {"type": "plain_text", "text": truncate(header_text, HEADER_MAX)}},
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": truncate(f"*<{url}|{ref_str} {issue.get('title', '')}>*\n" + " · ".join(meta_bits), SECTION_MAX),
+            },
+        },
+    ]
+
+    if st == "input-needed":
+        card = current_card(issue, comments)
+        if card and card.get("question"):
+            decision_lines = [f"*Decision needed:* {card['question']}"]
+            if card.get("recommend"):
+                decision_lines.append(f"*Recommendation:* {md_to_mrkdwn(card['recommend'])}")
+            if card.get("rest"):
+                decision_lines.append(f"*Evidence:*\n{md_to_mrkdwn(card['rest'])}")
+            blocks.append({"type": "divider"})
+            blocks.append({
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": truncate("\n".join(decision_lines), SECTION_MAX)},
+            })
+            choices = card["options"] if card.get("options") else ["Yes", "No"]
+            if mode == "interactive":
+                rec_lower = (card.get("recommend") or "").lower()
+                elements = []
+                for idx, opt in enumerate(choices[:4]):
+                    btn = {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": truncate(opt, 75)},
+                        "action_id": f"brain_decision_{idx}",
+                        "value": json.dumps({"ref": ref_str, "kind": "answer", "choice": opt}),
+                    }
+                    if opt.lower() == "yes" or (rec_lower and rec_lower.startswith(opt.lower())):
+                        btn["style"] = "primary"
+                    elif opt.lower() == "no":
+                        btn["style"] = "danger"
+                    elements.append(btn)
+                elements.append({
+                    "type": "button",
+                    "text": {"type": "plain_text", "text": "Ask"},
+                    "action_id": "brain_decision_ask",
+                    "value": json.dumps({"ref": ref_str, "kind": "question", "choice": "Ask"}),
+                })
+                blocks.append({"type": "actions", "elements": elements})
+            else:
+                option_pills = " · ".join(f"`{opt}`" for opt in choices) + " · `Ask: <question>`"
+                blocks.append({
+                    "type": "section",
+                    "text": {"type": "mrkdwn", "text": f"*Respond in thread:* {option_pills}"},
+                })
+    elif st == "on-hold":
+        waiting = task.field(issue, "Waiting on")
+        check_after = task.field(issue, "Check after")
+        wait_bits = []
+        if waiting:
+            wait_bits.append(f"*Waiting on:* {md_to_mrkdwn(waiting)}")
+        if check_after:
+            wait_bits.append(f"*Check after:* `{check_after}`")
+        if wait_bits:
+            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": truncate("\n".join(wait_bits), SECTION_MAX)}})
+
+    latest_note = note if note is not None else (_latest_comment_note(comments) if st != "input-needed" else "")
+    if latest_note:
+        blocks.append({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": truncate(f"*Latest update:*\n{md_to_mrkdwn(latest_note)}", SECTION_MAX)},
+        })
+
+    blocks.append({
+        "type": "context",
+        "elements": [{"type": "mrkdwn", "text": f"Live task card · Brain Core source of truth · <{url}|Open {ref_str} in GitHub>"}],
+    })
+    fallback = f"{header_text}: {issue.get('title', '')} ({url})"
+    return {"text": fallback, "blocks": blocks}
+
+
+def render_hybrid_update(issue, event, *, comments=None, claims=None, agent=None, note=None, mode="display"):
+    """Build a hybrid Slack update: always refresh the live task card in place, and append a
+    thread reply only for meaningful milestones (claimed, blocked, decision_answered, completed, dropped).
+    """
+    if event not in ALL_EVENTS:
+        raise ValueError(f"Unsupported event: {event}")
+    k = task.key(issue)
+    st = effective_status(issue, claims=claims, event=event)
+    thread_info = extract_slack_thread(issue.get("body"))
+    card_info = extract_slack_card(issue.get("body"))
+    live_channel = card_info[0] if card_info else (thread_info[0] if thread_info else None)
+    live_ts = card_info[1] if card_info else None
+    thread_channel = thread_info[0] if thread_info else live_channel
+    thread_ts = thread_info[1] if thread_info else live_ts
+
+    live_card = {
+        "action": "update" if live_ts else "post",
+        "channel": live_channel,
+        "ts": live_ts,
+        "thread_ts": thread_ts,
+        "message": render_task_card(issue, comments=comments, claims=claims, event=event, agent=agent, note=note, mode=mode),
+    }
+
+    thread_reply = None
+    if is_milestone_event(event):
+        if event == "blocked" and st == "input-needed":
+            card = current_card(issue, comments)
+            reply_msg = render_decision_card(issue, card, mode=mode) if card else render_progress_message(issue, "blocked", agent=agent, note=note)
+        else:
+            reply_msg = render_progress_message(issue, event, agent=agent, note=note)
+        thread_reply = {
+            "action": "post",
+            "channel": thread_channel,
+            "thread_ts": thread_ts,
+            "message": reply_msg,
+        }
+
+    return {
+        "ref": task.ref(k),
+        "event": event,
+        "is_milestone": is_milestone_event(event),
+        "status": st,
+        "live_card": live_card,
+        "thread_reply": thread_reply,
+    }
 
 
 def render_decision_card(issue, card, *, mode="display"):
@@ -620,11 +872,12 @@ def write_reply_to_github(
         f"Decision recorded: *{parsed['choice']}*" + (f" — {parsed['note']}" if parsed["note"] else "")
         if parsed["choice"] else f"Answer recorded: {parsed['note']}"
     )
-    slack_msg = render_progress_message(
-        {**issue, "labels": [l for l in issue["labels"] if l["name"] not in set(task.OPEN) | set(task.LEGACY)] + [{"name": "ready"}]},
-        "status",
-        note=f"{summary_label}\nMoved back to `ready` in GitHub so an agent can resume.",
-    )
+    updated_issue = {
+        **issue,
+        "labels": [l for l in issue["labels"] if l["name"] not in set(task.OPEN) | set(task.LEGACY)] + [{"name": "ready"}],
+    }
+    reply_note = f"{summary_label}\nMoved back to `ready` in GitHub so an agent can resume."
+    hybrid = render_hybrid_update(updated_issue, "decision_answered", note=reply_note)
     return {
         "recorded": True,
         "duplicate": False,
@@ -635,7 +888,9 @@ def write_reply_to_github(
         "choice": parsed["choice"],
         "note": parsed["note"],
         "next_status": "ready",
-        "slack_message": slack_msg,
+        "live_card": hybrid["live_card"],
+        "thread_reply": hybrid["thread_reply"],
+        "slack_message": hybrid["thread_reply"]["message"],
     }
 
 
@@ -691,6 +946,7 @@ def main():
     cr.add_argument("--text", required=True)
     cr.add_argument("--channel")
     cr.add_argument("--thread-ts")
+    cr.add_argument("--card-ts")
     cr.add_argument("--permalink")
     cr.add_argument("--priority", type=int, choices=[1, 2, 3])
     cr.add_argument("--ws", action="append", default=[])
@@ -699,9 +955,28 @@ def main():
     cr.add_argument("--backlog", action="store_true")
     cr.add_argument("--dry-run", action="store_true")
 
+    lc = sub.add_parser("link-card", help="Record the live Slack task card timestamp on a GitHub issue")
+    lc.add_argument("ref")
+    lc.add_argument("--channel", required=True)
+    lc.add_argument("--card-ts", required=True)
+
+    tc = sub.add_parser("render-task-card", help="Render the single live Slack Block Kit task card for an issue")
+    tc.add_argument("ref")
+    tc.add_argument("--event", choices=sorted(ALL_EVENTS))
+    tc.add_argument("--agent")
+    tc.add_argument("--note")
+    tc.add_argument("--mode", choices=["display", "interactive"], default="display")
+
+    ru = sub.add_parser("render-update", help="Render a hybrid update (in-place live card + milestone-only thread reply)")
+    ru.add_argument("ref")
+    ru.add_argument("--event", choices=sorted(ALL_EVENTS), required=True)
+    ru.add_argument("--agent")
+    ru.add_argument("--note")
+    ru.add_argument("--mode", choices=["display", "interactive"], default="display")
+
     pr = sub.add_parser("render-progress", help="Render a Slack Block Kit progress update for an issue")
     pr.add_argument("ref")
-    pr.add_argument("--event", choices=["created", "claimed", "status", "log", "completed", "dropped"], default="log")
+    pr.add_argument("--event", choices=sorted(ALL_EVENTS), default="log")
     pr.add_argument("--agent")
     pr.add_argument("--note")
 
@@ -735,6 +1010,7 @@ def main():
             a.text,
             channel=a.channel,
             thread_ts=a.thread_ts,
+            card_ts=a.card_ts,
             permalink=a.permalink,
             priority=a.priority,
             ws=a.ws,
@@ -744,6 +1020,20 @@ def main():
             dry_run=a.dry_run,
         )
         print(json.dumps(out, indent=2))
+    elif a.cmd == "link-card":
+        print(json.dumps(link_slack_card(a.ref, a.channel, a.card_ts), indent=2))
+    elif a.cmd == "render-task-card":
+        k = task.parse_ref(a.ref)
+        issue = task.iapi(k)
+        comments = issue_comments(k)
+        claims_map = task.claims()
+        print(json.dumps(render_task_card(issue, comments=comments, claims=claims_map, event=a.event, agent=a.agent, note=a.note, mode=a.mode), indent=2))
+    elif a.cmd == "render-update":
+        k = task.parse_ref(a.ref)
+        issue = task.iapi(k)
+        comments = issue_comments(k)
+        claims_map = task.claims()
+        print(json.dumps(render_hybrid_update(issue, a.event, comments=comments, claims=claims_map, agent=a.agent, note=a.note, mode=a.mode), indent=2))
     elif a.cmd == "render-progress":
         k = task.parse_ref(a.ref)
         issue = task.iapi(k)
@@ -773,7 +1063,17 @@ def main():
         if issue is None:
             raise SystemExit(f"No issue linked to {a.channel}/{a.thread_ts}")
         k = task.key(issue)
-        print(json.dumps({"ref": task.ref(k), "number": issue["number"], "url": issue_url(issue), "title": issue["title"], "status": task.status(issue, {})}, indent=2))
+        thread_info = extract_slack_thread(issue.get("body"))
+        card_info = extract_slack_card(issue.get("body"))
+        print(json.dumps({
+            "ref": task.ref(k),
+            "number": issue["number"],
+            "url": issue_url(issue),
+            "title": issue["title"],
+            "status": effective_status(issue),
+            "slack_thread": {"channel": thread_info[0], "ts": thread_info[1]} if thread_info else None,
+            "slack_card": {"channel": card_info[0], "ts": card_info[1]} if card_info else None,
+        }, indent=2))
     elif a.cmd == "render-tracker":
         print(render_tracker_markdown(task.issues(), task.claims(), owner=a.owner))
 
