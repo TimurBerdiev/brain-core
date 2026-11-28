@@ -5,6 +5,16 @@ const MARK = { card: '<!-- card -->', answer: '<!-- answer -->', question: '<!--
 const lines = text => text.split(/\r\n|\n|\r/);
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
+export function newTask({ title, description = '', priority = 'p2' }, owner) {
+  title = title.trim();
+  if (!title || title.length > 256) throw new Error('Enter a title of 1–256 characters.');
+  if (!['p1', 'p2', 'p3'].includes(priority)) throw new Error('Choose P1, P2, or P3.');
+  if (description.length > 60000) throw new Error('Keep the description under 60,000 characters.');
+  if (!owner) throw new Error('Could not identify the task owner. Refresh your workspace and try again.');
+  return { title, body: `## Goal\n\n${description.trim()}\n\n## Done when\n\n## Plan\n\n## Next\n`,
+    labels: ['ready', priority], assignees: [owner] };
+}
+
 export function issueModel({ number, title = '', body = '', labels = [], state = 'open',
   updatedAt = '', waitingSince = '', url = '', claim = '', stateReason = '', repo = '', repoAlias = '', assignees = [] }) {
   const taskRepoName = repoAlias || repo.split('/').at(-1);

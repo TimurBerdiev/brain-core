@@ -1,11 +1,66 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GitHub } from '../github.js';
+import { newTask } from '../model.js';
 
 const rawIssue = { number: 42, title: 'Plan the launch', body: 'Waiting on: A decision\n\nCurrent details.',
   labels: [{ name: 'input-needed' }, { name: 'ws:ops' }], state: 'open', updated_at: '2026-11-25T10:00:00Z',
   html_url: 'https://github.com/owner/brain/issues/42' };
 const yamlFile = text => ({ content: Buffer.from(text).toString('base64') });
+
+test('new tasks validate input before writing and use the worker task format', () => {
+  for (const priority of ['p1', 'p2', 'p3']) {
+    const task = newTask({ title: '  Ship Boss  ', description: 'A real goal', priority }, 'owner');
+    assert.equal(task.title, 'Ship Boss');
+    assert.deepEqual(task.labels, ['ready', priority]);
+    assert.deepEqual(task.assignees, ['owner']);
+    assert.match(task.body, /^## Goal\n\nA real goal\n\n## Done when\n\n## Plan\n\n## Next\n$/);
+  }
+  for (const input of [{ title: ' ' }, { title: 'x'.repeat(257) }, { title: 'Task', priority: 'p4' }]) {
+    assert.throws(() => newTask(input, 'owner'));
+  }
+  assert.throws(() => newTask({ title: 'Task' }, ''), /task owner/);
+});
+
+test('create discovers connected task repos, ensures labels, and assigns a real issue to the owner', async t => {
+  const writes = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = url.pathname;
+    const body = options.body && JSON.parse(options.body);
+    if (options.method === 'POST') writes.push([path, body]);
+    switch (path) {
+      case '/repos/owner/brain/contents/repos.yaml':
+        return Response.json(yamlFile('repos: { site: { remote: "https://github.com/owner/web", tasks: assigned } }'));
+      case '/repos/owner/brain/contents/workspace.yaml': return Response.json(yamlFile('github: owner'));
+      case '/repos/owner/web/labels/ready': return Response.json({ name: 'ready' });
+      case '/repos/owner/web/labels/p1': return Response.json({ message: 'Not Found' }, { status: 404 });
+      case '/repos/owner/web/labels': return Response.json(body, { status: 201 });
+      case '/repos/owner/web/issues': return Response.json({ ...rawIssue, ...body,
+        labels: body.labels.map(name => ({ name })), assignees: body.assignees.map(login => ({ login })) }, { status: 201 });
+      default: assert.fail(`Unexpected request: ${path}`);
+    }
+  });
+  const client = new GitHub('owner/brain', 'sample-token');
+  assert.deepEqual(await client.createTargets(), [{ repo: '', name: 'owner/brain' }, { repo: 'owner/web', name: 'site · owner/web' }]);
+  await assert.rejects(client.create({ title: 'Task', repo: 'stranger/repo' }), /connected task repository/);
+  await assert.rejects(client.create({ title: ' ', repo: 'owner/web' }), /title/);
+  assert.equal(writes.length, 0);
+  const issue = await client.create({ title: 'Ship Boss', description: 'From my phone', priority: 'p1', repo: 'owner/web' });
+  assert.equal(issue.repoAlias, 'site');
+  assert.equal(issue.ref, 'site#42');
+  assert.equal(issue.status, 'ready');
+  assert.equal(issue.priorityLabel, 'p1');
+  assert.deepEqual(issue.assignees, ['owner']);
+  assert.deepEqual(writes.map(([path]) => path), ['/repos/owner/web/labels', '/repos/owner/web/issues']);
+});
+
+test('create reports permission errors without creating an unlabelled issue', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ message: 'Forbidden' }, { status: 403 }));
+  const client = new GitHub('owner/brain', 'sample-token');
+  client.registryLoaded = true;
+  client.owner = 'owner';
+  await assert.rejects(client.create({ title: 'Task' }), /GitHub 403/);
+});
 
 test('workspace discovery, issue paging, fresh card reply and authenticated image transport', async t => {
   const requests = [];

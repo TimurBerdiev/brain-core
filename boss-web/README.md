@@ -5,6 +5,11 @@
 3. Enter the Brain repo as `owner/name` and paste the token into Boss. The token is saved in local storage on this browser origin and is sent only to GitHub. Only use an origin you trust, and use **Settings → Forget this workspace** to clear the token. Saved browser data may be cleared by iOS. Boss needs GitHub access to read and update real tasks.
 
 Use **Try with sample tasks** to try the queue, decision cards, Move, and search without connecting to GitHub.
+Tap **New task** to enter a title, description, and P1/P2/P3 priority (P2 by default).
+Choose the connected repository or one of its registered task repositories. Boss creates a real GitHub issue,
+assigned to your workspace owner (your signed-in account for a standalone repo), labeled Ready and the chosen priority.
+Your description becomes the Goal, with Done when / Plan / Next sections for the worker. Creating a task does not start a worker;
+run your usual scoped autopilot or configured runner. In sample mode, new tasks stay in the sample workspace only.
 The sample workspace uses Boss-building tasks; **For you** puts P1, P2, and P3 decisions first, then unlabeled decisions.
 Within each priority it shows the longest-waiting first, using the GitHub status-label event (or the issue's last update if unavailable).
 

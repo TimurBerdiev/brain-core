@@ -21,6 +21,7 @@ let backend = demo ? new Demo() : localDogfood ? new GitHub('local/boss', '', { 
 let view, generation = 0, searchQuery = '', completedOpen = false;
 let filter = new Set(settings.filter ?? []), showEveryone = Boolean(settings.showEveryone);
 let owner = '', toast = '';
+let taskDraft = {}, creating = false;
 const caches = { queue: null, completed: null, search: null };
 const known = new Map();
 const blobs = new Set();
@@ -74,6 +75,7 @@ function resetWorkspace() {
   completedOpen = false;
   filter = new Set();
   showEveryone = false;
+  taskDraft = {};
 }
 
 function navigate(page, extra = {}, replace = false) {
@@ -83,7 +85,7 @@ function navigate(page, extra = {}, replace = false) {
 }
 
 function back() {
-  if (view.page === 'detail' || (backend && ['settings', 'search'].includes(view.page))) history.back();
+  if (view.page === 'detail' || (backend && ['settings', 'search', 'create'].includes(view.page))) history.back();
   else navigate(backend ? 'queue' : 'settings', {}, true);
 }
 
@@ -131,6 +133,7 @@ function render(next) {
   if (next.page === 'settings') renderSettings(main, renderId);
   else if (next.page === 'search') renderSearch(main, renderId);
   else if (next.page === 'detail') renderDetail(main, renderId, next);
+  else if (next.page === 'create') renderCreate(main, renderId);
   else renderQueue(main, renderId);
 }
 
@@ -210,6 +213,7 @@ function renderQueue(main, id) {
   toast = '';
   main.append(heading('Tasks', demo ? 'Boss · Sample workspace' : localDogfood ? 'Boss · Local dogfood'
     : `Boss · ${backend.home}`, [search, setup]),
+    button('New task', () => navigate('create'), { class: 'primary new-task' }),
     ...(done ? [status(done)] : []), error, notices, content);
 
   function draw() {
@@ -276,6 +280,61 @@ function renderQueue(main, id) {
 
   if (!caches.queue) reload(false);
   else draw();
+}
+
+async function renderCreate(main, id) {
+  const client = backend;
+  const title = el('input', { name: 'title', required: '', maxlength: 256, value: taskDraft.title ?? '',
+    placeholder: 'What needs to get done?' });
+  const description = el('textarea', { name: 'description', rows: 6, maxlength: 60000,
+    placeholder: 'Goal, context, and what done looks like' }, taskDraft.description ?? '');
+  const priority = el('select', { name: 'priority' }, ['p1', 'p2', 'p3'].map(value =>
+    el('option', { value }, `${value.toUpperCase()}${value === 'p2' ? ' · Default' : ''}`)));
+  priority.value = taskDraft.priority ?? 'p2';
+  const repo = el('select', { name: 'task-repo', required: '', disabled: '' });
+  const error = alert();
+  const submit = primary(creating ? 'Creating…' : 'Create task', { disabled: '' });
+  const cancel = button('Cancel', back);
+  const inputs = [title, description, priority, repo];
+  const saveDraft = () => { taskDraft = { title: title.value, description: description.value,
+    priority: priority.value, repo: repo.value }; };
+  for (const input of inputs) input.addEventListener('input', saveDraft);
+  const form = el('form', { class: 'stack', on: { submit: async event => {
+    event.preventDefault();
+    if (creating || submit.disabled) return;
+    saveDraft();
+    creating = true;
+    submit.textContent = 'Creating…';
+    for (const control of [...inputs, submit, cancel]) control.disabled = true;
+    showError(error, '');
+    try {
+      const issue = await client.create(taskDraft);
+      if (client !== backend) return;
+      remember([issue]);
+      for (const kind of Object.keys(caches)) caches[kind] = null;
+      taskDraft = {};
+      if (id === generation) navigate('detail', { issue: issue.key }, true);
+    } catch (e) {
+      if (id === generation) showError(error, `${e.message} Your draft is still here. If the connection dropped, check Search before retrying.`);
+    } finally {
+      creating = false;
+      for (const control of [...inputs, submit, cancel]) control.disabled = false;
+      submit.textContent = 'Create task';
+    }
+  } } }, formField('Repository', repo), formField('Title', title), formField('Description', description),
+  formField('Priority', priority), caption('Created as Ready for your worker to pick up.'), error,
+  el('div', { class: 'actions' }, cancel, submit));
+  main.append(heading('New task', demo ? 'Boss · Sample workspace' : `Boss · ${client.home}`), panel(form));
+  try {
+    const targets = await client.createTargets();
+    if (id !== generation) return;
+    repo.replaceChildren(...targets.map(target => el('option', { value: target.repo }, target.name)));
+    repo.value = targets.some(target => target.repo === taskDraft.repo) ? taskDraft.repo : '';
+    repo.disabled = false;
+    submit.disabled = creating;
+  } catch (e) {
+    if (id === generation) showError(error, `${e.message} Return to Tasks and refresh, then try again.`);
+  }
 }
 
 function renderSearch(main, id) {

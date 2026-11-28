@@ -7,6 +7,30 @@ const app = '/boss-web/';
 
 test.beforeAll(async () => { await mkdir(shots, { recursive: true }); });
 
+test('create a task on iPhone, retain a failed draft, and find the new task', async ({ page }) => {
+  await page.goto(app + '?demo');
+  await page.getByRole('button', { name: 'New task', exact: true }).click();
+  await expect(page.getByLabel('Repository', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Priority')).toHaveValue('p2');
+  await page.getByLabel('Title', { exact: true }).fill('   ');
+  await page.getByLabel('Description', { exact: true }).fill('A phone-created task with context.');
+  await page.getByLabel('Priority').selectOption('p3');
+  await page.getByRole('button', { name: 'Create task', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Enter a title');
+  await expect(page.getByLabel('Description', { exact: true })).toHaveValue('A phone-created task with context.');
+  await page.getByLabel('Title', { exact: true }).fill('Create work from my phone');
+  await page.screenshot({ path: `${shots}new-task.png`, fullPage: true });
+  await page.getByRole('button', { name: 'Create task', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Create work from my phone', exact: true })).toBeVisible();
+  await page.getByText('Task details', { exact: true }).click();
+  await expect(page.getByText('A phone-created task with context.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page.getByRole('button', { name: /Create work from my phone/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await page.getByRole('searchbox').fill('Create work from my phone');
+  await expect(page.getByRole('button', { name: /Create work from my phone/ })).toBeVisible();
+});
+
 test('sign-in on iPhone', async ({ page }) => {
   await page.goto(app);
   await expect(page.getByRole('heading', { name: 'Connect your Brain' })).toBeVisible();

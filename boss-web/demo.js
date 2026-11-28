@@ -1,4 +1,4 @@
-import { issueModel, statusChange } from './model.js';
+import { issueModel, newTask, statusChange } from './model.js';
 
 const history = [
   { number: 29, title: 'Check how the Boss link opens from Messages', labels: ['on-hold', 'ws:boss'],
@@ -48,6 +48,19 @@ export class Demo {
 
   async detail(issue) {
     return { issue: this.issues.get(issue.key), comments: this.comments.get(issue.key) ?? [] };
+  }
+
+  async createTargets() {
+    return [{ repo: '', name: this.home }];
+  }
+
+  async create(input) {
+    await this.list('queue');
+    const data = newTask(input, 'timur');
+    const issue = issueModel({ ...data, number: Math.max(...[...this.issues.values()].map(i => i.number)) + 1,
+      updatedAt: new Date().toISOString() });
+    this.issues.set(issue.key, issue);
+    return issue;
   }
 
   async move(issue, status, waitingOn, checkAfter) {
