@@ -255,14 +255,16 @@ def link_slack_card(task_ref, channel, card_ts, *, iapi=task.iapi):
 
 
 def find_issue_by_thread(channel, thread_ts, *, repo_name=None, api=task.api):
-    """Find an existing issue linked to (channel, thread_ts) in repo_name (or all task repos)."""
-    marker = slack_thread_marker(channel, thread_ts)
+    """Find an existing issue linked to (channel, thread_ts) by thread or card marker in repo_name (or all task repos)."""
+    thread_marker = slack_thread_marker(channel, thread_ts)
+    card_marker = slack_card_marker(channel, thread_ts)
     repos_to_search = [repo_name] if repo_name is not None else task.task_repos()
     for r in repos_to_search:
         kw = {"repo_name": r} if r else {}
         items = api("issues?state=all&per_page=100", paginate=True, **kw)
         for item in items:
-            if "pull_request" not in item and marker in (item.get("body") or ""):
+            body = item.get("body") or ""
+            if "pull_request" not in item and (thread_marker in body or card_marker in body):
                 item["_repo"] = r
                 if task.mine(item):
                     return item

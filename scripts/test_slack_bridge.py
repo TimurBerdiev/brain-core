@@ -503,6 +503,25 @@ class HybridHistoryModelTests(unittest.TestCase):
         self.assertEqual(res["thread_reply"]["thread_ts"], "400.1")
         self.assertIn("Decision answered · #18", res["thread_reply"]["message"]["text"])
 
+    def test_find_issue_by_thread_matches_card_only_linked_issues(self):
+        card_only_issue = make_issue(
+            19,
+            "Linked from GitHub",
+            ("input-needed", "p1"),
+            body=sb.upsert_slack_card_marker("## Goal\n\nCreated outside Slack", "C123", "500.1"),
+        )
+
+        def fake_api(path, method="GET", data=None, paginate=False, repo_name=None):
+            if path == "issues?state=all&per_page=100":
+                return [card_only_issue]
+            raise AssertionError(path)
+
+        with patch.object(task, "task_repos", return_value=[None]), patch.object(task, "mine", return_value=True):
+            found = sb.find_issue_by_thread("C123", "500.1", api=fake_api)
+
+        self.assertIsNotNone(found)
+        self.assertEqual(found["number"], 19)
+
 
 if __name__ == "__main__":
     unittest.main()
