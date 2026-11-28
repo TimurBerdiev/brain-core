@@ -67,6 +67,10 @@ class ParseSlackTaskTests(unittest.TestCase):
         self.assertEqual(blank_after_tag["title"], "Explore after blank line")
         self.assertEqual(blank_after_tag["description"], "Body text")
 
+        suspended_hyphen = sb.parse_slack_task("Low- and high-priority tasks")
+        self.assertEqual(suspended_hyphen["priority"], 2)
+        self.assertEqual(suspended_hyphen["title"], "Low- and high-priority tasks")
+
     def test_escapes_reserved_protocol_lines_in_body(self):
         body = sb.build_task_body(
             "Waiting on: real user text\nCheck after: 2026-12-01\nNormal line",

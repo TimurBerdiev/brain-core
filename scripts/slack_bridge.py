@@ -100,12 +100,13 @@ def parse_slack_task(text, *, default_priority=2):
         m = re.match(
             r"^(?:\[(p[123]|urgent|high|medium|low|backlog)\](?:\s+|$)"
             r"|\((p[123]|urgent|high|medium|low|backlog)\)(?:\s+|$)"
-            r"|(p[123]|urgent|low|backlog)(?:\s*:\s*|\s*-\s+|\s+|$))",
+            r"|(p[123]|urgent|backlog)(?:\s*:\s*|\s*-\s+|\s+|$)"
+            r"|(low)(?:\s*:\s*|\s+-\s+|\s+|$))",
             first,
             flags=re.IGNORECASE,
         )
         if m:
-            tok = (m.group(1) or m.group(2) or m.group(3)).lower()
+            tok = (m.group(1) or m.group(2) or m.group(3) or m.group(4)).lower()
             if tok == "backlog":
                 backlog = True
             elif tok in ("p1", "urgent", "high"):
