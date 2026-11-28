@@ -54,6 +54,14 @@ class ParseSlackTaskTests(unittest.TestCase):
         self.assertEqual(hyphenated["priority"], 2)
         self.assertEqual(hyphenated["title"], "low-latency cache")
 
+        dash_prefix = sb.parse_slack_task("P1- Fix login")
+        self.assertEqual(dash_prefix["priority"], 1)
+        self.assertEqual(dash_prefix["title"], "Fix login")
+
+        backlog_dash = sb.parse_slack_task("backlog- Explore integration")
+        self.assertTrue(backlog_dash["backlog"])
+        self.assertEqual(backlog_dash["title"], "Explore integration")
+
     def test_escapes_reserved_protocol_lines_in_body(self):
         body = sb.build_task_body(
             "Waiting on: real user text\nCheck after: 2026-12-01\nNormal line",

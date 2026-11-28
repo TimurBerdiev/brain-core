@@ -100,7 +100,7 @@ def parse_slack_task(text, *, default_priority=2):
         m = re.match(
             r"^(?:\[(p[123]|urgent|high|medium|low|backlog)\](?:\s+|$)"
             r"|\((p[123]|urgent|high|medium|low|backlog)\)(?:\s+|$)"
-            r"|(p[123]|urgent|low|backlog)(?:\s*:\s*|\s+-\s+|\s+|$))",
+            r"|(p[123]|urgent|low|backlog)(?:\s*:\s*|\s*-\s+|\s+|$))",
             first,
             flags=re.IGNORECASE,
         )
