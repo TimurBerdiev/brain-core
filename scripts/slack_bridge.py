@@ -573,6 +573,10 @@ def write_reply_to_github(
                 "status": task.status(issue, {}),
             }
 
+    if issue.get("state") != "open" or task.status(issue, {}) != "input-needed":
+        st = issue.get("state") if issue.get("state") != "open" else task.status(issue, {})
+        raise SystemExit(f"{task.ref(k)} is not waiting for a decision (status: {st})")
+
     card = current_card(issue, comments)
     question = (card["question"] if card else "") or task.field(issue, "Waiting on") or issue["title"]
     options = card["options"] if card else []

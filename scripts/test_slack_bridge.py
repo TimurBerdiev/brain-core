@@ -232,6 +232,35 @@ class ReplyWritebackTests(unittest.TestCase):
         self.assertFalse(dup["recorded"])
         self.assertTrue(dup["duplicate"])
 
+    def test_write_reply_rejects_closed_and_non_input_needed_issues(self):
+        for closed_or_other in (
+            make_issue(11, labels=("p1",), state="closed"),
+            make_issue(11, labels=("on-hold", "p1"), body="Waiting on: CI"),
+            make_issue(11, labels=("ready", "p1")),
+        ):
+            with self.subTest(state=closed_or_other["state"], labels=closed_or_other["labels"]):
+                posted = []
+                status_calls = []
+
+                def fake_iapi(k, sub="", method="GET", data=None):
+                    if sub.startswith("/comments") and method == "GET":
+                        return []
+                    if sub == "" and method == "GET":
+                        return closed_or_other
+                    posted.append((sub, method, data))
+                    return {}
+
+                with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+                    with self.assertRaisesRegex(SystemExit, "not waiting for a decision"):
+                        sb.write_reply_to_github(
+                            "Yes",
+                            task_ref="11",
+                            iapi=fake_iapi,
+                            set_status=lambda iss, st: status_calls.append(st),
+                        )
+                self.assertEqual(posted, [])
+                self.assertEqual(status_calls, [])
+
 
 class TrackerMarkdownTests(unittest.TestCase):
     def test_renders_waiting_in_flight_ready_and_on_hold(self):
