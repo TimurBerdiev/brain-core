@@ -623,6 +623,23 @@ class DecisionTodoListTests(unittest.TestCase):
             todo_md = sb.render_decisions_todo_markdown(xs, owner="Timur", comments_by_key=comments_by_key)
         self.assertIn("Owner: @alice", todo_md)
 
+    def test_factual_question_without_card_omits_yes_no_choices(self):
+        xs = [
+            make_issue(
+                25,
+                "Configure Stripe billing",
+                ("input-needed", "p1"),
+                body="Waiting on: Which Stripe account, personal or company?",
+            ),
+        ]
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            todos = sb.collect_decision_todos(xs, comments_by_key={25: []})
+            todo_md = sb.render_decisions_todo_markdown(xs, owner="Timur", comments_by_key={25: []})
+        self.assertEqual(todos[0]["choices"], [])
+        self.assertIn("Which Stripe account, personal or company?", todo_md)
+        self.assertNotIn("Choices:", todo_md)
+        self.assertNotIn("`Yes`", todo_md)
+
 
 if __name__ == "__main__":
     unittest.main()

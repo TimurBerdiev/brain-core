@@ -437,7 +437,9 @@ def current_card(issue, comments):
         body = c.get("body") or ""
         kind = comment_kind(body)
         if kind == "card":
-            return parse_card(body)
+            parsed = parse_card(body)
+            parsed["from_card"] = True
+            return parsed
         if kind != "log":
             break
     waiting = task.field(issue, "Waiting on").strip()
@@ -447,6 +449,7 @@ def current_card(issue, comments):
         "recommend": "",
         "rest": "",
         "images": [],
+        "from_card": False,
     }
 
 
@@ -917,9 +920,14 @@ def collect_decision_todos(all_issues, *, comments_by_key=None, api=None):
         else:
             comments = None
         card = current_card(i, comments)
+        has_card = bool(card and card.get("from_card"))
         question = (card["question"] if card else "") or task.field(i, "Waiting on") or i["title"]
         recommend = card["recommend"] if card else ""
-        opts = card["options"] if card and card.get("options") else ["Yes", "No"]
+        if has_card:
+            opts = card["options"] if card.get("options") else ["Yes", "No"]
+            choices = [*opts, "Ask"]
+        else:
+            choices = []
         thread_info = extract_slack_thread(i.get("body"))
         card_info = extract_slack_card(i.get("body"))
         todos.append({
@@ -932,7 +940,7 @@ def collect_decision_todos(all_issues, *, comments_by_key=None, api=None):
             "assignees": task.assignees(i),
             "question": question,
             "recommend": recommend,
-            "choices": [*opts, "Ask"],
+            "choices": choices,
             "evidence": card["rest"] if card else "",
             "slack_thread": {"channel": thread_info[0], "ts": thread_info[1]} if thread_info else None,
             "slack_card": {"channel": card_info[0], "ts": card_info[1]} if card_info else None,
@@ -953,8 +961,9 @@ def format_decision_todo_line(item):
         parts.append(f"Task: {item['title']}")
     if item.get("recommend"):
         parts.append(f"Recommend: {item['recommend']}")
-    choices = item.get("choices") or ["Yes", "No", "Ask"]
-    parts.append("Choices: " + " / ".join(f"`{c}`" for c in choices))
+    choices = item.get("choices") or []
+    if choices:
+        parts.append("Choices: " + " / ".join(f"`{c}`" for c in choices))
     return " · ".join(parts)
 
 
