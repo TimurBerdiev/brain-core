@@ -4,7 +4,10 @@
 # GitHub Issues so agents resume, and generate the #brain work tracker canvas.
 #
 #   scripts/slack-bridge.sh parse-message --text "P1: Fix login"
-#   scripts/slack-bridge.sh create --text "P1: Fix login" --channel C... --thread-ts 123.456 [--permalink URL]
+#   scripts/slack-bridge.sh create --text "P1: Fix login" --channel C... --thread-ts 123.456 [--card-ts 123.456] [--permalink URL]
+#   scripts/slack-bridge.sh link-card <ref> --channel C... --card-ts 123.456
+#   scripts/slack-bridge.sh render-task-card <ref> [--agent devin] [--note "..."] [--mode display|interactive]
+#   scripts/slack-bridge.sh render-update <ref> --event claimed|log|status|blocked|decision_answered|completed|dropped [--agent devin] [--note "..."]
 #   scripts/slack-bridge.sh render-progress <ref> --event claimed --agent devin --note "..."
 #   scripts/slack-bridge.sh render-card <ref> [--mode display|interactive]
 #   scripts/slack-bridge.sh reply [<ref>] --text "Yes — ship it" [--channel C... --thread-ts 123.456] [--reply-ts 123.789]

@@ -374,5 +374,187 @@ class TrackerMarkdownTests(unittest.TestCase):
         self.assertIn("CI green", md)
 
 
+class HybridHistoryModelTests(unittest.TestCase):
+    def test_upsert_and_extract_slack_card_marker(self):
+        body = sb.build_task_body("Ship feature", channel="C123", thread_ts="100.1")
+        self.assertIsNone(sb.extract_slack_card(body))
+
+        linked = sb.upsert_slack_card_marker(body, "C123", "100.2")
+        self.assertEqual(sb.extract_slack_thread(linked), ("C123", "100.1"))
+        self.assertEqual(sb.extract_slack_card(linked), ("C123", "100.2"))
+
+        replaced = sb.upsert_slack_card_marker(linked, "C123", "100.9")
+        self.assertEqual(sb.extract_slack_card(replaced), ("C123", "100.9"))
+        self.assertEqual(replaced.count("slack-card:"), 1)
+
+    def test_link_slack_card_patches_once(self):
+        issue = make_issue(
+            15,
+            "Hybrid live card",
+            ("ready", "p1"),
+            body="<!-- slack-thread: channel=C123 ts=100.1 -->\n\n## Goal\n\nTest",
+        )
+        patches = []
+
+        def fake_iapi(k, sub="", method="GET", data=None):
+            if sub == "" and method == "GET":
+                return issue
+            if sub == "" and method == "PATCH":
+                patches.append(data["body"])
+                issue["body"] = data["body"]
+                return issue
+            raise AssertionError((k, sub, method))
+
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            first = sb.link_slack_card("15", "C123", "100.5", iapi=fake_iapi)
+            second = sb.link_slack_card("15", "C123", "100.5", iapi=fake_iapi)
+
+        self.assertTrue(first["updated"])
+        self.assertFalse(second["updated"])
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(sb.extract_slack_card(issue["body"]), ("C123", "100.5"))
+
+    def test_routine_log_updates_live_card_only_without_thread_reply(self):
+        body = sb.build_task_body("Check logs", channel="C123", thread_ts="200.1", card_ts="200.1")
+        issue = make_issue(16, "Routine update test", ("ready", "p2"), body=body)
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            upd = sb.render_hybrid_update(issue, "log", agent="devin-1", note="Ran unit tests (55 passed)")
+
+        self.assertFalse(upd["is_milestone"])
+        self.assertIsNone(upd["thread_reply"])
+        self.assertEqual(upd["live_card"]["action"], "update")
+        self.assertEqual(upd["live_card"]["channel"], "C123")
+        self.assertEqual(upd["live_card"]["ts"], "200.1")
+        rendered = json.dumps(upd["live_card"]["message"]["blocks"], ensure_ascii=False)
+        self.assertIn("In progress · #16 (P2)", rendered)
+        self.assertIn("Ran unit tests (55 passed)", rendered)
+
+    def test_milestones_update_live_card_and_append_thread_reply(self):
+        body = sb.build_task_body("Ship hybrid", channel="C123", thread_ts="300.1", card_ts="300.1")
+        issue = make_issue(17, "Milestone test", ("input-needed", "p1"), body=body)
+        card_comment = {
+            "body": "<!-- card -->\n### Keep one live card?\nRecommend: Yes\n- Reduces channel noise\n"
+        }
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            claimed = sb.render_hybrid_update(
+                make_issue(17, "Milestone test", ("ready", "p1"), body=body),
+                "claimed",
+                agent="devin-1",
+                note="Claimed and starting work",
+            )
+            blocked = sb.render_hybrid_update(issue, "blocked", comments=[card_comment])
+            completed = sb.render_hybrid_update(
+                make_issue(17, "Milestone test", ("ready", "p1"), body=body, state="closed"),
+                "completed",
+                note="Merged PR #13",
+            )
+
+        self.assertTrue(claimed["is_milestone"])
+        self.assertIsNotNone(claimed["thread_reply"])
+        self.assertEqual(claimed["thread_reply"]["thread_ts"], "300.1")
+        self.assertIn("In progress · #17", claimed["live_card"]["message"]["text"])
+
+        self.assertTrue(blocked["is_milestone"])
+        self.assertIsNotNone(blocked["thread_reply"])
+        # Blocked + input-needed renders native decision card in thread AND updates live card with decision summary
+        self.assertIn("Decision needed (#17, P1)", blocked["thread_reply"]["message"]["text"])
+        self.assertIn("Keep one live card?", json.dumps(blocked["live_card"]["message"]["blocks"]))
+        self.assertIn("Reduces channel noise", json.dumps(blocked["thread_reply"]["message"]["blocks"]))
+
+        self.assertTrue(completed["is_milestone"])
+        self.assertIsNotNone(completed["thread_reply"])
+        self.assertEqual(completed["status"], "done")
+        self.assertIn("Completed · #17", completed["live_card"]["message"]["text"])
+        self.assertIn("Merged PR #13", json.dumps(completed["thread_reply"]["message"]["blocks"]))
+
+    def test_reply_returns_live_card_and_decision_answered_milestone(self):
+        body = sb.build_task_body("Test reply", channel="C123", thread_ts="400.1", card_ts="400.1")
+        issue = make_issue(18, "Decision reply hybrid", ("input-needed", "p1"), body=body)
+        comments = [{"body": "<!-- card -->\n### Deploy now?\nRecommend: Yes\n- CI green"}]
+
+        def fake_api(path, method="GET", data=None, paginate=False, repo_name=None):
+            if path == "issues/18/comments?per_page=100":
+                return comments
+            raise AssertionError(path)
+
+        def fake_iapi(k, sub="", method="GET", data=None):
+            if sub == "" and method == "GET":
+                return issue
+            if sub == "/comments" and method == "POST":
+                return {"id": 99}
+            raise AssertionError((k, sub, method))
+
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            res = sb.write_reply_to_github(
+                "Yes — deploy now",
+                task_ref="18",
+                reply_ts="400.9",
+                user="Timur",
+                api=fake_api,
+                iapi=fake_iapi,
+                set_status=lambda iss, st: None,
+            )
+
+        self.assertTrue(res["recorded"])
+        self.assertEqual(res["live_card"]["action"], "update")
+        self.assertEqual(res["live_card"]["ts"], "400.1")
+        self.assertIn("Ready · #18", res["live_card"]["message"]["text"])
+        self.assertEqual(res["thread_reply"]["action"], "post")
+        self.assertEqual(res["thread_reply"]["thread_ts"], "400.1")
+        self.assertIn("Decision answered · #18", res["thread_reply"]["message"]["text"])
+
+    def test_find_issue_by_thread_matches_card_only_linked_issues(self):
+        card_only_issue = make_issue(
+            19,
+            "Linked from GitHub",
+            ("input-needed", "p1"),
+            body=sb.upsert_slack_card_marker("## Goal\n\nCreated outside Slack", "C123", "500.1"),
+        )
+
+        def fake_api(path, method="GET", data=None, paginate=False, repo_name=None):
+            if path == "issues?state=all&per_page=100":
+                return [card_only_issue]
+            raise AssertionError(path)
+
+        with patch.object(task, "task_repos", return_value=[None]), patch.object(task, "mine", return_value=True):
+            found = sb.find_issue_by_thread("C123", "500.1", api=fake_api)
+
+        self.assertIsNotNone(found)
+        self.assertEqual(found["number"], 19)
+
+    def test_duplicate_create_preserves_custom_decision_options_on_live_card(self):
+        existing = make_issue(
+            20,
+            "Waiting decision",
+            ("input-needed", "p1"),
+            body=sb.build_task_body("Pick option", channel="C123", thread_ts="600.1", card_ts="600.1"),
+        )
+        decision_comments = [
+            {"body": "<!-- card -->\n### Pick rollout path?\nOptions: Canary | Full\nRecommend: Canary\n- Safer"}
+        ]
+
+        def fake_api(path, method="GET", data=None, paginate=False, repo_name=None):
+            if path == "issues?state=all&per_page=100":
+                return [existing]
+            if path == "issues/20/comments?per_page=100":
+                return decision_comments
+            raise AssertionError((path, method))
+
+        with (
+            patch.object(task, "registry", return_value={}),
+            patch.object(task, "task_repos", return_value=[None]),
+            patch.object(task, "me", return_value="timurberdiev"),
+            patch.object(task, "mine", return_value=True),
+            patch.object(task, "full", return_value="TimurBerdiev/brain-core"),
+        ):
+            res = sb.create_task_from_slack("Pick option", channel="C123", thread_ts="600.1", api=fake_api)
+
+        self.assertTrue(res["duplicate"])
+        rendered = json.dumps(res["live_card"]["message"]["blocks"], ensure_ascii=False)
+        self.assertIn("Canary", rendered)
+        self.assertIn("Full", rendered)
+        self.assertNotIn("`Yes`", rendered)
+
+
 if __name__ == "__main__":
     unittest.main()
