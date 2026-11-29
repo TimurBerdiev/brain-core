@@ -606,6 +606,23 @@ class DecisionTodoListTests(unittest.TestCase):
         self.assertIn("- [ ] **[P2] [#23](", tracker_md)
         self.assertIn("Ready task", tracker_md)
 
+    def test_decision_todo_line_shows_assignees(self):
+        xs = [
+            make_issue(
+                24,
+                "Approve vendor contract",
+                ("input-needed", "p1"),
+                body="Waiting on: Sign vendor contract?",
+                assignees=("alice",),
+            ),
+        ]
+        comments_by_key = {
+            24: [{"body": "<!-- card -->\n### Approve vendor contract?\nRecommend: Yes\n"}],
+        }
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            todo_md = sb.render_decisions_todo_markdown(xs, owner="Timur", comments_by_key=comments_by_key)
+        self.assertIn("Owner: @alice", todo_md)
+
 
 if __name__ == "__main__":
     unittest.main()

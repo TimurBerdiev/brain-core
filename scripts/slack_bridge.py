@@ -946,6 +946,9 @@ def format_decision_todo_line(item):
     box = "x" if item.get("checked") else " "
     prio = f"P{item['priority']}"
     parts = [f"- [{box}] **[{prio}] [{item['ref']}]({item['url']}) — {item['question']}**"]
+    if item.get("assignees"):
+        owners = ", ".join(f"@{a}" for a in item["assignees"])
+        parts.append(f"Owner: {owners}")
     if item.get("title") and item["title"].strip() != item["question"].strip():
         parts.append(f"Task: {item['title']}")
     if item.get("recommend"):
