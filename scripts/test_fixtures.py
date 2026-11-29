@@ -52,12 +52,22 @@ class FixtureTests(unittest.TestCase):
             with self.subTest(c["name"]):
                 b = c["before"]
                 before = issue(b["labels"], b["body"], b["state"], b.get("state_reason"))
-                sent = []
+                after = {"state": before["state"], "labels": {l["name"] for l in before["labels"]},
+                         "body": before["body"], "state_reason": before["state_reason"]}
+
+                def iapi(k, sub, method, data=None):
+                    if sub == "/labels" and method == "POST":
+                        after["labels"].update(data["labels"])
+                    elif sub.startswith("/labels/") and method == "DELETE":
+                        after["labels"].remove(sub.removeprefix("/labels/"))
+                    elif not sub and method == "PATCH":
+                        after.update(data)
+                    else:
+                        self.fail(f"Unexpected issue request: {method} {sub}")
+
                 with patch.object(task, "status_label", lambda r, st: st), \
-                        patch.object(task, "iapi", lambda k, sub, method, data: sent.append(data)):
+                        patch.object(task, "iapi", iapi):
                     task.set_status(copy.deepcopy(before), c["to"], c["waiting_on"], c["check_after"])
-                after = {"state": before["state"], "labels": [l["name"] for l in before["labels"]], "body": before["body"],
-                         "state_reason": before["state_reason"], **(sent[-1] if sent else {})}
                 want = c["after"]
                 self.assertEqual(after["body"], want["body"])
                 self.assertEqual(sorted(after["labels"]), want["labels"])
