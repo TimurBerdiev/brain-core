@@ -940,6 +940,7 @@ def collect_decision_todos(all_issues, *, comments_by_key=None, api=None):
         todos.append({
             "ref": task.ref(k),
             "key": str(k),
+            "repo": task.full(i.get("_repo")),
             "number": i["number"],
             "url": issue_url(i),
             "title": i["title"],
@@ -1037,6 +1038,8 @@ def extract_reminder_ref(text):
 
 def reminder_key_for_item(item):
     """Return a globally unique `owner/repo#number` key for a decision reminder."""
+    if item.get("repo") and item.get("number") is not None:
+        return f"{item['repo']}#{item['number']}"
     m = _ISSUE_URL_REPO_RE.match((item.get("url") or "").strip())
     if m:
         return f"{m.group(1)}#{m.group(2)}"
