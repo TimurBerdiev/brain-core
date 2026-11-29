@@ -556,5 +556,56 @@ class HybridHistoryModelTests(unittest.TestCase):
         self.assertNotIn("`Yes`", rendered)
 
 
+class DecisionTodoListTests(unittest.TestCase):
+    def test_collect_and_render_decision_cards_as_slack_todo_checklist(self):
+        xs = [
+            make_issue(
+                21,
+                "Ship Slack to-do sync",
+                ("input-needed", "p1"),
+                body="<!-- slack-thread: channel=C123 ts=700.1 -->\n\nWaiting on: Sync decisions?",
+            ),
+            make_issue(22, "Ready task", ("ready", "p1")),
+            make_issue(
+                23,
+                "Pick deploy target",
+                ("input-needed", "p2"),
+                body="Waiting on: Pick target?",
+            ),
+        ]
+        comments_by_key = {
+            21: [
+                {
+                    "body": "<!-- card -->\n### Mirror Boss decision cards into Slack to-do list?\nRecommend: Yes\n- Keeps #brain canvas actionable\n"
+                }
+            ],
+            23: [
+                {
+                    "body": "<!-- card -->\n### Deploy to staging or prod?\nOptions: Staging | Prod\nRecommend: Staging\n- Lower risk\n"
+                }
+            ],
+        }
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            todos = sb.collect_decision_todos(xs, comments_by_key=comments_by_key)
+            todo_md = sb.render_decisions_todo_markdown(xs, owner="Timur", comments_by_key=comments_by_key)
+            tracker_md = sb.render_tracker_markdown(xs, {}, owner="Timur", comments_by_key=comments_by_key)
+
+        self.assertEqual([t["number"] for t in todos], [21, 23])
+        self.assertEqual(todos[0]["choices"], ["Yes", "No", "Ask"])
+        self.assertEqual(todos[1]["choices"], ["Staging", "Prod", "Ask"])
+        self.assertEqual(todos[0]["slack_thread"], {"channel": "C123", "ts": "700.1"})
+
+        self.assertIn("# Decisions to-do", todo_md)
+        self.assertIn("## Waiting on Timur", todo_md)
+        self.assertIn("- [ ] **[P1] [#21](https://github.com/TimurBerdiev/brain-core/issues/21) — Mirror Boss decision cards into Slack to-do list?**", todo_md)
+        self.assertIn("Recommend: Yes", todo_md)
+        self.assertIn("`Staging` / `Prod` / `Ask`", todo_md)
+
+        # Tracker canvas also renders pending Boss decisions as native Slack to-do checkboxes
+        self.assertIn("- [ ] **[P1] [#21](", tracker_md)
+        self.assertIn("- [ ] **[P2] [#23](", tracker_md)
+        self.assertIn("Ready task", tracker_md)
+
+
 if __name__ == "__main__":
     unittest.main()

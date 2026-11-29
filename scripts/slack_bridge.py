@@ -903,23 +903,89 @@ def write_reply_to_github(
     }
 
 
-def render_tracker_markdown(all_issues, all_claims, *, owner=""):
-    """Render Brain Core queue state as Markdown for the #brain Slack channel canvas."""
-    waiting = []
+def collect_decision_todos(all_issues, *, comments_by_key=None, api=None):
+    """Collect open Boss/Brain Core decision cards as structured to-do items for Slack."""
+    todos = []
+    for i in sorted(all_issues, key=lambda x: (task.prio(x), x["number"])):
+        if effective_status(i) != "input-needed":
+            continue
+        k = task.key(i)
+        if comments_by_key is not None:
+            comments = comments_by_key.get(k)
+        elif api is not None:
+            comments = issue_comments(k, api=api)
+        else:
+            comments = None
+        card = current_card(i, comments)
+        question = (card["question"] if card else "") or task.field(i, "Waiting on") or i["title"]
+        recommend = card["recommend"] if card else ""
+        opts = card["options"] if card and card.get("options") else ["Yes", "No"]
+        thread_info = extract_slack_thread(i.get("body"))
+        card_info = extract_slack_card(i.get("body"))
+        todos.append({
+            "ref": task.ref(k),
+            "key": str(k),
+            "number": i["number"],
+            "url": issue_url(i),
+            "title": i["title"],
+            "priority": task.prio(i),
+            "assignees": task.assignees(i),
+            "question": question,
+            "recommend": recommend,
+            "choices": [*opts, "Ask"],
+            "evidence": card["rest"] if card else "",
+            "slack_thread": {"channel": thread_info[0], "ts": thread_info[1]} if thread_info else None,
+            "slack_card": {"channel": card_info[0], "ts": card_info[1]} if card_info else None,
+            "checked": False,
+        })
+    return todos
+
+
+def format_decision_todo_line(item):
+    """Format a decision card to-do item as a native Slack Canvas Markdown checklist item."""
+    box = "x" if item.get("checked") else " "
+    prio = f"P{item['priority']}"
+    parts = [f"- [{box}] **[{prio}] [{item['ref']}]({item['url']}) — {item['question']}**"]
+    if item.get("title") and item["title"].strip() != item["question"].strip():
+        parts.append(f"Task: {item['title']}")
+    if item.get("recommend"):
+        parts.append(f"Recommend: {item['recommend']}")
+    choices = item.get("choices") or ["Yes", "No", "Ask"]
+    parts.append("Choices: " + " / ".join(f"`{c}`" for c in choices))
+    return " · ".join(parts)
+
+
+def render_decisions_todo_markdown(all_issues, *, owner="", comments_by_key=None, api=None):
+    """Render all open Boss/Brain Core decision cards as a Slack Canvas to-do checklist."""
+    todos = collect_decision_todos(all_issues, comments_by_key=comments_by_key, api=api)
+    owner_heading = f"Waiting on {owner}" if owner else "Waiting on owner"
+    lines = [format_decision_todo_line(t) for t in todos]
+    sections = [
+        "# Decisions to-do",
+        f"## {owner_heading}",
+        "\n".join(lines) if lines else "- No pending decision cards.",
+    ]
+    return "\n\n".join(sections) + "\n"
+
+
+def render_tracker_markdown(all_issues, all_claims, *, owner="", comments_by_key=None, api=None):
+    """Render Brain Core queue state as Markdown for the #brain Slack channel canvas,
+    reflecting all open Boss decision cards as a native Slack Canvas to-do checklist."""
+    decision_todos = collect_decision_todos(all_issues, comments_by_key=comments_by_key, api=api)
+    waiting = [format_decision_todo_line(t) for t in decision_todos]
     in_flight = []
     ready = []
     on_hold = []
 
     for i in sorted(all_issues, key=lambda x: (task.prio(x), x["number"])):
         k = task.key(i)
-        st = task.status(i, all_claims)
+        st = effective_status(i, claims=all_claims)
         ref_str = task.ref(k)
         url = issue_url(i)
         prio = f"P{task.prio(i)}"
         assignees = ", ".join(f"@{a}" for a in task.assignees(i)) or "unassigned"
         if st == "input-needed":
-            q = task.field(i, "Waiting on") or i["title"]
-            waiting.append(f"- [{ref_str}]({url}) ({prio}, {assignees}): **{i['title']}** — {q}")
+            continue
         elif task.active_claim(k, all_claims):
             who = all_claims[k][2]
             in_flight.append(f"- [{ref_str}]({url}) ({prio}, owner {assignees}): **{i['title']}** — claimed by `{who}`")
@@ -1011,6 +1077,10 @@ def main():
     tr = sub.add_parser("render-tracker", help="Render the #brain channel work tracker canvas Markdown")
     tr.add_argument("--owner", default="")
 
+    dt = sub.add_parser("render-decisions-todo", help="Render open Boss decision cards as a Slack Canvas to-do list")
+    dt.add_argument("--owner", default="")
+    dt.add_argument("--format", choices=["markdown", "json"], default="markdown")
+
     a = p.parse_args()
     if a.cmd == "parse-message":
         print(json.dumps(parse_slack_task(a.text), indent=2))
@@ -1084,7 +1154,12 @@ def main():
             "slack_card": {"channel": card_info[0], "ts": card_info[1]} if card_info else None,
         }, indent=2))
     elif a.cmd == "render-tracker":
-        print(render_tracker_markdown(task.issues(), task.claims(), owner=a.owner))
+        print(render_tracker_markdown(task.issues(), task.claims(), owner=a.owner, api=task.api))
+    elif a.cmd == "render-decisions-todo":
+        if a.format == "json":
+            print(json.dumps(collect_decision_todos(task.issues(), api=task.api), indent=2))
+        else:
+            print(render_decisions_todo_markdown(task.issues(), owner=a.owner, api=task.api))
 
 
 if __name__ == "__main__":
