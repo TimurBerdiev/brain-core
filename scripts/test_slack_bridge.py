@@ -2,7 +2,7 @@
 import json
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import slack_bridge as sb
 import task
@@ -148,9 +148,9 @@ class CreateTaskTests(unittest.TestCase):
             with self.subTest(message=message):
                 def fake_api(path, method="GET", data=None, **kwargs):
                     if path.startswith("labels?"):
-                        return [{"name": name} for name in ("ready", "p1", "p2", "p3")]
+                        return [{"name": name} for name in ("ready", "p1", "p2", "p3", sb.SLACK_PRIORITY_PENDING)]
                     self.assertEqual((method, path), ("POST", "issues"))
-                    self.assertEqual(data["labels"], ["ready", f"p{priority}"])
+                    self.assertEqual(data["labels"], ["ready", f"p{priority}", sb.SLACK_PRIORITY_PENDING])
                     return make_issue(number=16, title=data["title"], labels=data["labels"], body=data["body"])
 
                 with patch.object(task, "registry", return_value={}), \
@@ -208,6 +208,37 @@ class CreateTaskTests(unittest.TestCase):
         self.assertEqual(res["repo"], "TimurBerdiev/app")
         self.assertEqual(posts, [])
 
+    def test_duplicate_create_respects_render_mode_for_active_decision(self):
+        issue = make_issue(
+            labels=("input-needed", "p2"),
+            body=sb.build_task_body(channel="C1", thread_ts="100.200", card_ts="100.300"),
+        )
+
+        def fake_api(path, method="GET", **kwargs):
+            self.assertEqual(method, "GET")
+            if path.startswith("issues?state=all"):
+                return [issue]
+            self.assertTrue(path.startswith("issues/12/comments?"))
+            return [{"body": f"{task.CARD}\n### Ship it?"}]
+
+        with patch.object(task, "registry", return_value={}), \
+                patch.object(task, "full", return_value="TimurBerdiev/brain-core"), \
+                patch.object(task, "me", return_value="timurberdiev"):
+            for mode in ("interactive", "display"):
+                with self.subTest(mode=mode):
+                    out = sb.create_task_from_slack(
+                        "P2: Ship Slack bridge", channel="C1", thread_ts="100.200", mode=mode, api=fake_api,
+                    )
+                    self.assertTrue(out["duplicate"])
+                    self.assertEqual(out["live_card"]["ts"], "100.300")
+                    blocks = out["live_card"]["message"]["blocks"]
+                    if mode == "interactive":
+                        buttons = next(block["elements"] for block in blocks if block["type"] == "actions")
+                        self.assertEqual([button["text"]["text"] for button in buttons], ["Yes", "No", "Ask"])
+                    else:
+                        self.assertNotIn("actions", [block["type"] for block in blocks])
+                        self.assertIn("Respond in thread", json.dumps(blocks))
+
     def test_find_issue_by_thread_ignores_untrusted_issues_in_shared_repo(self):
         spoofed = make_issue(
             number=99,
@@ -230,14 +261,15 @@ class CreateTaskTests(unittest.TestCase):
 
 
 class SetPriorityTests(unittest.TestCase):
-    def test_changes_priority_by_ref_preserving_labels_card_and_claim(self):
+    def test_changes_priority_by_ref_without_overwriting_concurrent_status_change(self):
         body = sb.build_task_body(channel="C1", thread_ts="100.200", card_ts="100.300")
-        issue = make_issue(labels=("ready", "p1", "p2", "ws:boss", "agent:dev"), body=body)
-        updated = make_issue(labels=("ready", "p3", "ws:boss", "agent:dev"), body=body)
+        issue = make_issue(labels=("ready", "p1", "ws:boss", "agent:dev"), body=body)
+        overlapping = make_issue(labels=("input-needed", "p1", "p2", "p3", "ws:boss", "agent:dev"), body=body)
+        updated = make_issue(labels=("input-needed", "p3", "ws:boss", "agent:dev"), body=body)
 
         def fake_api(path, method="GET", data=None, **kwargs):
             if path.startswith("issues/12/comments?"):
-                return []
+                return [{"body": f"{task.CARD}\n### Ship it?"}]
             if path.startswith("labels?"):
                 return []
             self.assertEqual((method, path), ("POST", "labels"))
@@ -245,20 +277,32 @@ class SetPriorityTests(unittest.TestCase):
             return data
 
         with patch.object(task, "me", return_value="timurberdiev"), \
-                patch.object(task, "iapi", side_effect=[issue, updated]) as iapi:
+                patch.object(task, "iapi", side_effect=[issue, None, overlapping, None, None, updated]) as iapi:
             out = sb.set_task_priority(3, task_ref="#12", iapi=iapi, api=fake_api,
                                        claims=lambda: {12: ("sha", "claim", "agent-1", 0)})
-        iapi.assert_called_with(12, "", "PATCH", {"labels": ["agent:dev", "p3", "ready", "ws:boss"]})
+        self.assertEqual(iapi.call_args_list, [
+            call(12),
+            call(12, "/labels", "POST", {"labels": ["p3"]}),
+            call(12),
+            call(12, "/labels/p1", "DELETE"),
+            call(12, "/labels/p2", "DELETE"),
+            call(12),
+        ])
         self.assertTrue(out["changed"])
         self.assertEqual(out["priority"], 3)
         self.assertEqual((out["live_card"]["action"], out["live_card"]["ts"]), ("update", "100.300"))
-        self.assertIn("In progress · #12 (P3)", out["live_card"]["message"]["text"])
+        self.assertIn("Decision needed · #12 (P3)", out["live_card"]["message"]["text"])
+        self.assertIn("Ship it?", json.dumps(out["live_card"]["message"]))
         self.assertEqual(out["thread_reply"]["thread_ts"], "100.200")
         self.assertIn("Changed priority from P1 to P3.", json.dumps(out["thread_reply"]["message"]))
 
-    def test_accepts_suggestion_by_thread_without_relabeling_or_milestone(self):
-        body = sb.build_task_body(channel="C1", thread_ts="100.200", card_ts="100.300")
-        issue = make_issue(labels=("input-needed", "p2"), body=body)
+    def test_keeps_suggestion_through_updates_until_accepted_by_thread(self):
+        body = "<!-- slack-priority: p2 No explicit urgency or deferral cue -->\n\n" + sb.build_task_body(
+            channel="C1", thread_ts="100.200", card_ts="100.300",
+        )
+        issue = make_issue(labels=("input-needed", "p2", sb.SLACK_PRIORITY_PENDING), body=body)
+        claimed = make_issue(labels=("ready", "p2", sb.SLACK_PRIORITY_PENDING), body=body)
+        confirmed = make_issue(labels=("input-needed", "p2"), body=body)
         card = f"{task.CARD}\n### Ship it?"
 
         def fake_api(path, method="GET", **kwargs):
@@ -269,8 +313,16 @@ class SetPriorityTests(unittest.TestCase):
             return [{"body": card}]
 
         with patch.object(task, "me", return_value="timurberdiev"), \
-                patch.object(task, "registry", return_value={}):
-            out = sb.set_task_priority(2, channel="C1", thread_ts="100.200", api=fake_api, claims=dict)
+                patch.object(task, "registry", return_value={}), \
+                patch.object(task, "iapi", side_effect=[None, confirmed]) as iapi:
+            refreshed = sb.render_hybrid_update(claimed, "claimed", mode="interactive")
+            display = sb.render_hybrid_update(claimed, "claimed", mode="display")["live_card"]["message"]
+            out = sb.set_task_priority(2, channel="C1", thread_ts="100.200", api=fake_api, iapi=iapi, claims=dict)
+        self.assertIn("Suggested priority: P2 (No explicit urgency or deferral cue)", refreshed["live_card"]["message"]["text"])
+        self.assertIn("Accept P2", json.dumps(refreshed["live_card"]["message"]))
+        self.assertIn("Reply P1/P2/P3 to accept or change it.", display["text"])
+        self.assertNotIn("actions", [block["type"] for block in display["blocks"]])
+        self.assertEqual(iapi.call_args_list, [call(12, f"/labels/{sb.SLACK_PRIORITY_PENDING}", "DELETE"), call(12)])
         self.assertFalse(out["changed"])
         self.assertIsNone(out["thread_reply"])
         self.assertEqual(out["live_card"]["action"], "update")
