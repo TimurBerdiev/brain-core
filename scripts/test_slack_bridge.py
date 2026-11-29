@@ -726,7 +726,7 @@ class SlackRemindersSyncTests(unittest.TestCase):
         stale_issue = make_issue(35, "Concurrent sync", ("input-needed", "p1"))
         with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
             todo = sb.collect_decision_todos([stale_issue], comments_by_key={35: []})[0]
-            expected_hash = sb.reminder_text_hash(sb.format_decision_reminder_text(todo))
+            expected_hash = sb.decision_reminder_hash(todo)
         latest_issue = dict(stale_issue)
         latest_issue["body"] = sb.upsert_slack_reminder_marker(stale_issue["body"], "RmEXISTING", expected_hash)
 
@@ -861,6 +861,52 @@ class SlackRemindersSyncTests(unittest.TestCase):
 
         self.assertEqual([c["ref"] for c in res["created"]], ["OtherOrg/other-repo#60"])
         self.assertEqual(patched_keys, [sec_key])
+
+    def test_sync_skips_when_only_priority_or_assignee_changes(self):
+        issue = make_issue(65, "Reprioritized decision", ("input-needed", "p2"), assignees=("alice",))
+        issues_store = {65: dict(issue)}
+        comments_by_key = {65: [{"body": "<!-- card -->\n### Ship v3?\nRecommend: Yes\n"}]}
+        slack_calls = []
+
+        def fake_iapi(k, path="", method="GET", body=None):
+            if method == "GET":
+                return dict(issues_store[k])
+            if method == "PATCH":
+                issues_store[k]["body"] = body["body"]
+                return dict(issues_store[k])
+            raise AssertionError((k, path, method))
+
+        def fake_slack_api(method, *, payload=None, token=None):
+            slack_calls.append(method)
+            if method == "reminders.add":
+                return {"ok": True, "reminder": {"id": "Rm65", "text": payload["text"]}}
+            raise AssertionError(method)
+
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            res1 = sb.sync_decision_reminders(
+                [issues_store[65]],
+                token="xoxp-test",
+                comments_by_key=comments_by_key,
+                iapi=fake_iapi,
+                slack_api=fake_slack_api,
+            )
+            self.assertEqual(len(res1["created"]), 1)
+
+            # Relabel P2 -> P1 and change assignees: same decision, must not create duplicate
+            issues_store[65]["labels"] = [{"name": "input-needed"}, {"name": "p1"}]
+            issues_store[65]["assignees"] = [{"login": "timurberdiev"}]
+            slack_calls.clear()
+            res2 = sb.sync_decision_reminders(
+                [issues_store[65]],
+                token="xoxp-test",
+                comments_by_key=comments_by_key,
+                iapi=fake_iapi,
+                slack_api=fake_slack_api,
+            )
+
+        self.assertEqual(res2["created"], [])
+        self.assertEqual([s["id"] for s in res2["skipped"]], ["Rm65"])
+        self.assertEqual(slack_calls, [])
 
 
 if __name__ == "__main__":

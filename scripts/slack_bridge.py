@@ -1119,13 +1119,20 @@ def slack_api_call(method, *, payload=None, token=None, timeout=15):
     return body
 
 
-def _normalize_reminder_text(text):
-    return re.sub(r"<(https?://[^|>]+)(?:\|[^>]*)?>", r"\1", (text or "").strip())
+def decision_reminder_hash(item):
+    """Return a short stable hash of a decision's substance (repo#number, question, recommendation, choices).
 
-
-def reminder_text_hash(text):
-    """Return a short stable hash of normalized reminder text for durable GitHub deduplication."""
-    return hashlib.sha256(_normalize_reminder_text(text).encode("utf-8")).hexdigest()[:12]
+    Excludes mutable metadata like priority or assignees so relabeling an open decision
+    does not create a duplicate one-way Slack reminder.
+    """
+    payload = {
+        "key": reminder_key_for_item(item).lower(),
+        "question": (item.get("question") or "").strip(),
+        "recommend": (item.get("recommend") or "").strip(),
+        "choices": [c.strip() for c in (item.get("choices") or [])],
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:12]
 
 
 def sync_decision_reminders(
@@ -1172,7 +1179,7 @@ def sync_decision_reminders(
         rkey = reminder_key_for_item(t)
         k, issue = issues_by_rkey[rkey.lower()]
         text = format_decision_reminder_text(t)
-        text_hash = reminder_text_hash(text)
+        text_hash = decision_reminder_hash(t)
         existing = extract_slack_reminder(issue.get("body"))
         if existing and existing[1] == text_hash:
             skipped.append({"ref": rkey, "id": existing[0], "hash": existing[1], "text": text})
