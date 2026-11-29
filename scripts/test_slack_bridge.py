@@ -208,6 +208,37 @@ class CreateTaskTests(unittest.TestCase):
         self.assertEqual(res["repo"], "TimurBerdiev/app")
         self.assertEqual(posts, [])
 
+    def test_duplicate_create_respects_render_mode_for_active_decision(self):
+        issue = make_issue(
+            labels=("input-needed", "p2"),
+            body=sb.build_task_body(channel="C1", thread_ts="100.200", card_ts="100.300"),
+        )
+
+        def fake_api(path, method="GET", **kwargs):
+            self.assertEqual(method, "GET")
+            if path.startswith("issues?state=all"):
+                return [issue]
+            self.assertTrue(path.startswith("issues/12/comments?"))
+            return [{"body": f"{task.CARD}\n### Ship it?"}]
+
+        with patch.object(task, "registry", return_value={}), \
+                patch.object(task, "full", return_value="TimurBerdiev/brain-core"), \
+                patch.object(task, "me", return_value="timurberdiev"):
+            for mode in ("interactive", "display"):
+                with self.subTest(mode=mode):
+                    out = sb.create_task_from_slack(
+                        "P2: Ship Slack bridge", channel="C1", thread_ts="100.200", mode=mode, api=fake_api,
+                    )
+                    self.assertTrue(out["duplicate"])
+                    self.assertEqual(out["live_card"]["ts"], "100.300")
+                    blocks = out["live_card"]["message"]["blocks"]
+                    if mode == "interactive":
+                        buttons = next(block["elements"] for block in blocks if block["type"] == "actions")
+                        self.assertEqual([button["text"]["text"] for button in buttons], ["Yes", "No", "Ask"])
+                    else:
+                        self.assertNotIn("actions", [block["type"] for block in blocks])
+                        self.assertIn("Respond in thread", json.dumps(blocks))
+
     def test_find_issue_by_thread_ignores_untrusted_issues_in_shared_repo(self):
         spoofed = make_issue(
             number=99,

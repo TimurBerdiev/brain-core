@@ -471,7 +471,7 @@ def create_task_from_slack(
                     "created",
                     comments=existing_comments,
                     note="Already tracked from this thread.",
-                    mode=mode if SLACK_PRIORITY_PENDING in task.labels(existing) else "display",
+                    mode=mode,
                 )["live_card"],
                 "slack_message": render_progress_message(existing, "created", note="Already tracked from this thread."),
             }
