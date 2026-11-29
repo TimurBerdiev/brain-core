@@ -24,6 +24,7 @@ SLACK_THREAD_RE = re.compile(r"<!--\s*slack-thread:\s*channel=([^\s>]+)\s+ts=([^
 SLACK_CARD_RE = re.compile(r"<!--\s*slack-card:\s*channel=([^\s>]+)\s+ts=([^\s>]+)\s*-->")
 SLACK_REPLY_RE = re.compile(r"<!--\s*slack-reply:\s*ts=([^\s>]+)\s*-->")
 REMINDER_REF_RE = re.compile(r"^\[Brain Core ([^\]]+)\]\s*")
+_ISSUE_URL_REPO_RE = re.compile(r"^https?://[^/]+/([^/]+/[^/]+)/issues/(\d+)$")
 HEADER_MAX = 150
 SECTION_MAX = 3000
 REMINDER_MAX = 500
@@ -1029,15 +1030,24 @@ def render_tracker_markdown(all_issues, all_claims, *, owner="", comments_by_key
 
 
 def extract_reminder_ref(text):
-    """Extract the Brain Core issue ref (e.g. '#17' or 'boss#17') from a managed Slack Reminder."""
+    """Extract the Brain Core reminder ref (e.g. 'owner/repo#17') from a managed Slack Reminder."""
     m = REMINDER_REF_RE.match((text or "").strip())
     return m.group(1).strip() if m else None
+
+
+def reminder_key_for_item(item):
+    """Return a globally unique `owner/repo#number` key for a decision reminder."""
+    m = _ISSUE_URL_REPO_RE.match((item.get("url") or "").strip())
+    if m:
+        return f"{m.group(1)}#{m.group(2)}"
+    return item["ref"]
 
 
 def format_decision_reminder_text(item):
     """Format a Brain Core decision to-do item as Slack Reminder text for the native Later/To-dos tab."""
     prio = f"P{item['priority']}"
-    parts = [f"[Brain Core {item['ref']}] [{prio}] {item['question']}"]
+    rkey = reminder_key_for_item(item)
+    parts = [f"[Brain Core {rkey}] [{prio}] {item['question']}"]
     if item.get("assignees"):
         owners = ", ".join(f"@{a}" for a in item["assignees"])
         parts.append(f"Owner: {owners}")
@@ -1094,34 +1104,49 @@ def sync_decision_reminders(
     due_in=86400,
     now=None,
     dry_run=False,
+    managed_repos=None,
     comments_by_key=None,
     api=None,
     slack_api=slack_api_call,
 ):
     """Sync open Brain Core decision cards into Slack's native Later / To-dos tab via Slack Reminders.
 
+    - Scopes reconciliation to the current Brain workspace's repos (`owner/repo#number`).
     - Creates a Reminder for each open `input-needed` issue not yet present.
     - Keeps existing active Reminders for still-open decisions (no duplicates).
-    - Completes Brain Core Reminders whose issues are no longer `input-needed` (moving them to Completed).
-    - Never touches personal Reminders that lack the `[Brain Core <ref>]` prefix.
+    - Completes Brain Core Reminders for this workspace whose issues are no longer `input-needed`.
+    - Never touches personal Reminders or Reminders belonging to other Brain workspaces.
     """
     if due_in <= 0:
         raise ValueError("due_in must be a positive number of seconds")
 
     todos = collect_decision_todos(all_issues, comments_by_key=comments_by_key, api=api)
-    desired_by_ref = {t["ref"]: t for t in todos}
+    desired_by_key = {reminder_key_for_item(t).lower(): t for t in todos}
+
+    if managed_repos is not None:
+        scope_repos = {r.lower() for r in managed_repos}
+    else:
+        scope_repos = {task.full(r).lower() for r in task.task_repos()}
+    for rk in desired_by_key:
+        if "#" in rk:
+            repo_part = rk.rsplit("#", 1)[0]
+            if repo_part:
+                scope_repos.add(repo_part)
 
     listed = slack_api("reminders.list", token=token)
     reminders = listed.get("reminders") or []
 
-    active_by_ref = {}
+    active_by_key = {}
     for r in reminders:
         if r.get("complete_ts"):
             continue
         ref_str = extract_reminder_ref(r.get("text"))
-        if not ref_str:
+        if not ref_str or "#" not in ref_str:
             continue
-        active_by_ref.setdefault(ref_str, []).append(r)
+        repo_part = ref_str.rsplit("#", 1)[0].lower()
+        if not repo_part or repo_part not in scope_repos:
+            continue
+        active_by_key.setdefault(ref_str.lower(), []).append((ref_str, r))
 
     base_now = time.time() if now is None else now
     due_ts = int(base_now + due_in)
@@ -1131,14 +1156,15 @@ def sync_decision_reminders(
     completed = []
 
     for t in todos:
-        ref_str = t["ref"]
-        existing = active_by_ref.get(ref_str) or []
+        rkey = reminder_key_for_item(t)
+        lkey = rkey.lower()
+        existing = active_by_key.get(lkey) or []
         if existing:
-            kept.append({"ref": ref_str, "id": existing[0].get("id"), "text": existing[0].get("text", "")})
-            for dup in existing[1:]:
+            kept.append({"ref": rkey, "id": existing[0][1].get("id"), "text": existing[0][1].get("text", "")})
+            for dup_ref, dup in existing[1:]:
                 if not dry_run:
                     slack_api("reminders.complete", payload={"reminder": dup["id"]}, token=token)
-                completed.append({"ref": ref_str, "id": dup.get("id"), "text": dup.get("text", ""), "duplicate": True})
+                completed.append({"ref": dup_ref, "id": dup.get("id"), "text": dup.get("text", ""), "duplicate": True})
         else:
             text = format_decision_reminder_text(t)
             payload = {"text": text, "time": due_ts}
@@ -1146,12 +1172,12 @@ def sync_decision_reminders(
             if not dry_run:
                 res = slack_api("reminders.add", payload=payload, token=token)
                 reminder_id = (res.get("reminder") or {}).get("id")
-            created.append({"ref": ref_str, "id": reminder_id, "text": text, "time": due_ts})
+            created.append({"ref": rkey, "id": reminder_id, "text": text, "time": due_ts})
 
-    for ref_str, rems in sorted(active_by_ref.items()):
-        if ref_str in desired_by_ref:
+    for lkey, entries in sorted(active_by_key.items()):
+        if lkey in desired_by_key:
             continue
-        for r in rems:
+        for ref_str, r in entries:
             if not dry_run:
                 slack_api("reminders.complete", payload={"reminder": r["id"]}, token=token)
             completed.append({"ref": ref_str, "id": r.get("id"), "text": r.get("text", "")})

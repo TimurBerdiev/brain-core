@@ -653,10 +653,12 @@ class SlackRemindersSyncTests(unittest.TestCase):
             32: [{"body": "<!-- card -->\n### Use canary rollout?\nOptions: Canary | Full\n"}],
         }
         existing_reminders = [
-            {"id": "RmKEEP", "text": "[Brain Core #32] [P2] Use canary rollout?", "complete_ts": 0},
-            {"id": "RmDUP", "text": "[Brain Core #32] [P2] Use canary rollout? (dup)", "complete_ts": 0},
-            {"id": "RmDONE", "text": "[Brain Core #33] [P1] Old decision?", "complete_ts": 0},
-            {"id": "RmALREADY", "text": "[Brain Core #34] [P1] Already completed", "complete_ts": 1700000000},
+            {"id": "RmKEEP", "text": "[Brain Core TimurBerdiev/brain-core#32] [P2] Use canary rollout?", "complete_ts": 0},
+            {"id": "RmDUP", "text": "[Brain Core TimurBerdiev/brain-core#32] [P2] Use canary rollout? (dup)", "complete_ts": 0},
+            {"id": "RmDONE", "text": "[Brain Core TimurBerdiev/brain-core#33] [P1] Old decision?", "complete_ts": 0},
+            {"id": "RmALREADY", "text": "[Brain Core TimurBerdiev/brain-core#34] [P1] Already completed", "complete_ts": 1700000000},
+            {"id": "RmOTHER_WS_SAME_NUM", "text": "[Brain Core OtherOrg/other-brain#31] [P1] Different workspace", "complete_ts": 0},
+            {"id": "RmOTHER_WS_EXTRA", "text": "[Brain Core OtherOrg/other-brain#99] [P2] Other workspace task", "complete_ts": 0},
             {"id": "RmPERSONAL", "text": "Buy milk", "complete_ts": 0},
         ]
         calls = []
@@ -671,7 +673,10 @@ class SlackRemindersSyncTests(unittest.TestCase):
                 return {"ok": True}
             raise AssertionError(method)
 
-        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+        with (
+            patch.object(task, "full", return_value="TimurBerdiev/brain-core"),
+            patch.object(task, "task_repos", return_value=[None]),
+        ):
             res = sb.sync_decision_reminders(
                 xs,
                 token="xoxp-test",
@@ -682,10 +687,10 @@ class SlackRemindersSyncTests(unittest.TestCase):
             )
 
         self.assertEqual(res["open_decisions"], 2)
-        self.assertEqual([c["ref"] for c in res["created"]], ["#31"])
+        self.assertEqual([c["ref"] for c in res["created"]], ["TimurBerdiev/brain-core#31"])
         self.assertEqual(res["created"][0]["id"], "RmNEW31")
         self.assertEqual(res["created"][0]["time"], 1800003600)
-        self.assertIn("[Brain Core #31] [P1] Ship v2 today?", res["created"][0]["text"])
+        self.assertIn("[Brain Core TimurBerdiev/brain-core#31] [P1] Ship v2 today?", res["created"][0]["text"])
         self.assertIn("Recommend: Yes", res["created"][0]["text"])
         self.assertIn("Choices: Yes/No/Ask", res["created"][0]["text"])
         self.assertIn("https://github.com/TimurBerdiev/brain-core/issues/31", res["created"][0]["text"])
@@ -694,6 +699,8 @@ class SlackRemindersSyncTests(unittest.TestCase):
         self.assertEqual(completed_ids, {"RmDONE", "RmDUP"})
         self.assertNotIn("RmPERSONAL", completed_ids)
         self.assertNotIn("RmALREADY", completed_ids)
+        self.assertNotIn("RmOTHER_WS_SAME_NUM", completed_ids)
+        self.assertNotIn("RmOTHER_WS_EXTRA", completed_ids)
         add_calls = [p for m, p in calls if m == "reminders.add"]
         self.assertEqual(len(add_calls), 1)
         self.assertNotIn("user", add_calls[0])
@@ -705,10 +712,13 @@ class SlackRemindersSyncTests(unittest.TestCase):
         def fake_slack_api(method, *, payload=None, token=None):
             calls.append(method)
             if method == "reminders.list":
-                return {"ok": True, "reminders": [{"id": "RmOLD", "text": "[Brain Core #99] Old", "complete_ts": 0}]}
+                return {"ok": True, "reminders": [{"id": "RmOLD", "text": "[Brain Core TimurBerdiev/brain-core#99] Old", "complete_ts": 0}]}
             raise AssertionError(f"unexpected mutating call: {method}")
 
-        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+        with (
+            patch.object(task, "full", return_value="TimurBerdiev/brain-core"),
+            patch.object(task, "task_repos", return_value=[None]),
+        ):
             res = sb.sync_decision_reminders(
                 xs,
                 token="xoxp-test",
