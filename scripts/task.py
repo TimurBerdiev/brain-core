@@ -488,6 +488,21 @@ def post_card(k, text):
     iapi(k, "/comments", "POST", {"body": f"{CARD}\n{text}"})
 
 
+def sync_slack_todo(k):
+    """Push task k's new decision card to the owner's Slack To-dos (`slack-bridge.sh sync-reminders`
+    for this one issue) when SLACK_USER_TOKEN is set. Best effort: a Slack failure never fails the card."""
+    if not os.environ.get("SLACK_USER_TOKEN", "").strip():
+        return
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import slack_bridge
+        out = slack_bridge.sync_decision_reminders([iapi(k)], api=api)
+        for c in out["created"]:
+            print(f"added Slack To-do: {c['text'].splitlines()[0]}", file=sys.stderr)
+    except (Exception, SystemExit) as e:
+        print(f"warning: Slack To-do sync for {ref(k)} failed: {e}", file=sys.stderr)
+
+
 CARDS = "cards"  # branch of each task repo holding its card images, one folder per issue
 
 
@@ -659,6 +674,8 @@ def cmd_release(a):
     set_status(issue, a.to or status(issue, {a.number: tip}), a.waiting_on, a.check_after)  # no --to: keep the status
     if not push_state(a.number, "release", tip[2], tip[0]):
         raise SystemExit("claim branch moved under us; run `task.sh list` and retry")
+    if a.card:
+        sync_slack_todo(a.number)
     print(f"released {ref(a.number)}")
 
 
@@ -667,6 +684,8 @@ def cmd_set(a):
     if a.card:
         post_card(a.number, a.card)
     set_status(iapi(a.number), a.status, a.waiting_on, a.check_after)
+    if a.card:
+        sync_slack_todo(a.number)
     print(f"{ref(a.number)} is {a.status}")
 
 
