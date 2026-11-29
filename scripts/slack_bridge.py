@@ -7,8 +7,12 @@ Uses `scripts/task.py` and `gh api` (REST); no server or extra dependencies.
 """
 import argparse
 import json
+import os
 import re
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -19,8 +23,10 @@ QUESTION = "<!-- question -->"
 SLACK_THREAD_RE = re.compile(r"<!--\s*slack-thread:\s*channel=([^\s>]+)\s+ts=([^\s>]+)\s*-->")
 SLACK_CARD_RE = re.compile(r"<!--\s*slack-card:\s*channel=([^\s>]+)\s+ts=([^\s>]+)\s*-->")
 SLACK_REPLY_RE = re.compile(r"<!--\s*slack-reply:\s*ts=([^\s>]+)\s*-->")
+REMINDER_REF_RE = re.compile(r"^\[Brain Core ([^\]]+)\]\s*")
 HEADER_MAX = 150
 SECTION_MAX = 3000
+REMINDER_MAX = 500
 
 MILESTONE_EVENTS = frozenset({"claimed", "blocked", "decision_answered", "completed", "dropped"})
 ROUTINE_EVENTS = frozenset({"created", "log", "status"})
@@ -1022,6 +1028,146 @@ def render_tracker_markdown(all_issues, all_claims, *, owner="", comments_by_key
     return "\n\n".join(sections) + "\n"
 
 
+def extract_reminder_ref(text):
+    """Extract the Brain Core issue ref (e.g. '#17' or 'boss#17') from a managed Slack Reminder."""
+    m = REMINDER_REF_RE.match((text or "").strip())
+    return m.group(1).strip() if m else None
+
+
+def format_decision_reminder_text(item):
+    """Format a Brain Core decision to-do item as Slack Reminder text for the native Later/To-dos tab."""
+    prio = f"P{item['priority']}"
+    parts = [f"[Brain Core {item['ref']}] [{prio}] {item['question']}"]
+    if item.get("assignees"):
+        owners = ", ".join(f"@{a}" for a in item["assignees"])
+        parts.append(f"Owner: {owners}")
+    if item.get("recommend"):
+        parts.append(f"Recommend: {item['recommend']}")
+    choices = item.get("choices") or []
+    if choices:
+        parts.append("Choices: " + "/".join(choices))
+    parts.append(item["url"])
+    return truncate(" — ".join(parts), REMINDER_MAX)
+
+
+def resolve_slack_user_token(token=None):
+    """Resolve and validate the Slack User OAuth Token (`xoxp-...`) required for reminders.* APIs."""
+    tok = (token if token is not None else os.environ.get("SLACK_USER_TOKEN", "")).strip()
+    if not tok:
+        raise SystemExit(
+            "Missing Slack user token: set SLACK_USER_TOKEN (xoxp-... with reminders:read and reminders:write scopes)."
+        )
+    if tok.startswith("xoxb-"):
+        raise SystemExit(
+            "SLACK_USER_TOKEN must be a Slack User OAuth Token (xoxp-...), not a bot token (xoxb-...): "
+            "Slack restricts reminders.* APIs to user tokens."
+        )
+    return tok
+
+
+def slack_api_call(method, *, payload=None, token=None, timeout=15):
+    """Call a Slack Web API method (e.g. reminders.list / reminders.add / reminders.complete)."""
+    tok = resolve_slack_user_token(token)
+    url = f"https://slack.com/api/{method}"
+    headers = {"Authorization": f"Bearer {tok}"}
+    data = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json; charset=utf-8"
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise SystemExit(f"Slack API {method} HTTP {exc.code}: {exc.reason}") from exc
+    except urllib.error.URLError as exc:
+        raise SystemExit(f"Slack API {method} network error: {exc.reason}") from exc
+    if not body.get("ok"):
+        raise SystemExit(f"Slack API {method} failed: {body.get('error', 'unknown_error')}")
+    return body
+
+
+def sync_decision_reminders(
+    all_issues,
+    *,
+    token=None,
+    user=None,
+    due_in=86400,
+    now=None,
+    dry_run=False,
+    comments_by_key=None,
+    api=None,
+    slack_api=slack_api_call,
+):
+    """Sync open Brain Core decision cards into Slack's native Later / To-dos tab via Slack Reminders.
+
+    - Creates a Reminder for each open `input-needed` issue not yet present.
+    - Keeps existing active Reminders for still-open decisions (no duplicates).
+    - Completes Brain Core Reminders whose issues are no longer `input-needed` (moving them to Completed).
+    - Never touches personal Reminders that lack the `[Brain Core <ref>]` prefix.
+    """
+    if due_in <= 0:
+        raise ValueError("due_in must be a positive number of seconds")
+
+    todos = collect_decision_todos(all_issues, comments_by_key=comments_by_key, api=api)
+    desired_by_ref = {t["ref"]: t for t in todos}
+
+    listed = slack_api("reminders.list", token=token)
+    reminders = listed.get("reminders") or []
+
+    active_by_ref = {}
+    for r in reminders:
+        if r.get("complete_ts"):
+            continue
+        ref_str = extract_reminder_ref(r.get("text"))
+        if not ref_str:
+            continue
+        active_by_ref.setdefault(ref_str, []).append(r)
+
+    base_now = time.time() if now is None else now
+    due_ts = int(base_now + due_in)
+
+    created = []
+    kept = []
+    completed = []
+
+    for t in todos:
+        ref_str = t["ref"]
+        existing = active_by_ref.get(ref_str) or []
+        if existing:
+            kept.append({"ref": ref_str, "id": existing[0].get("id"), "text": existing[0].get("text", "")})
+            for dup in existing[1:]:
+                if not dry_run:
+                    slack_api("reminders.complete", payload={"reminder": dup["id"]}, token=token)
+                completed.append({"ref": ref_str, "id": dup.get("id"), "text": dup.get("text", ""), "duplicate": True})
+        else:
+            text = format_decision_reminder_text(t)
+            payload = {"text": text, "time": due_ts}
+            if user:
+                payload["user"] = user
+            reminder_id = None
+            if not dry_run:
+                res = slack_api("reminders.add", payload=payload, token=token)
+                reminder_id = (res.get("reminder") or {}).get("id")
+            created.append({"ref": ref_str, "id": reminder_id, "text": text, "time": due_ts})
+
+    for ref_str, rems in sorted(active_by_ref.items()):
+        if ref_str in desired_by_ref:
+            continue
+        for r in rems:
+            if not dry_run:
+                slack_api("reminders.complete", payload={"reminder": r["id"]}, token=token)
+            completed.append({"ref": ref_str, "id": r.get("id"), "text": r.get("text", "")})
+
+    return {
+        "dry_run": dry_run,
+        "open_decisions": len(todos),
+        "created": created,
+        "kept": kept,
+        "completed": completed,
+    }
+
+
 def main():
     p = argparse.ArgumentParser(prog="slack-bridge.sh", description="Brain Core Slack interface CLI")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1092,6 +1238,11 @@ def main():
     dt = sub.add_parser("render-decisions-todo", help="Render open Boss decision cards as a Slack Canvas to-do list")
     dt.add_argument("--owner", default="")
     dt.add_argument("--format", choices=["markdown", "json"], default="markdown")
+
+    sr = sub.add_parser("sync-reminders", help="Sync open Boss decision cards into Slack's native Later / To-dos tab via Reminders API")
+    sr.add_argument("--user", help="Optional Slack user ID (defaults to the SLACK_USER_TOKEN owner)")
+    sr.add_argument("--due-in", type=int, default=86400, help="Seconds from now for newly created reminders (default: 86400)")
+    sr.add_argument("--dry-run", action="store_true", help="Preview reminders to create/complete without mutating Slack")
 
     a = p.parse_args()
     if a.cmd == "parse-message":
@@ -1172,6 +1323,15 @@ def main():
             print(json.dumps(collect_decision_todos(task.issues(), api=task.api), indent=2))
         else:
             print(render_decisions_todo_markdown(task.issues(), owner=a.owner, api=task.api))
+    elif a.cmd == "sync-reminders":
+        out = sync_decision_reminders(
+            task.issues(),
+            user=a.user,
+            due_in=a.due_in,
+            dry_run=a.dry_run,
+            api=task.api,
+        )
+        print(json.dumps(out, indent=2))
 
 
 if __name__ == "__main__":

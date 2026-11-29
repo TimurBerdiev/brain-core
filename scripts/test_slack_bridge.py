@@ -641,5 +641,97 @@ class DecisionTodoListTests(unittest.TestCase):
         self.assertNotIn("`Yes`", todo_md)
 
 
+class SlackRemindersSyncTests(unittest.TestCase):
+    def test_sync_creates_keeps_completes_and_ignores_personal_reminders(self):
+        xs = [
+            make_issue(31, "Approve release", ("input-needed", "p1"), assignees=("timurberdiev",)),
+            make_issue(32, "Already synced", ("input-needed", "p2"), assignees=("timurberdiev",)),
+            make_issue(33, "Now ready", ("ready", "p1"), assignees=("timurberdiev",)),
+        ]
+        comments_by_key = {
+            31: [{"body": "<!-- card -->\n### Ship v2 today?\nRecommend: Yes\n"}],
+            32: [{"body": "<!-- card -->\n### Use canary rollout?\nOptions: Canary | Full\n"}],
+        }
+        existing_reminders = [
+            {"id": "RmKEEP", "text": "[Brain Core #32] [P2] Use canary rollout?", "complete_ts": 0},
+            {"id": "RmDUP", "text": "[Brain Core #32] [P2] Use canary rollout? (dup)", "complete_ts": 0},
+            {"id": "RmDONE", "text": "[Brain Core #33] [P1] Old decision?", "complete_ts": 0},
+            {"id": "RmALREADY", "text": "[Brain Core #34] [P1] Already completed", "complete_ts": 1700000000},
+            {"id": "RmPERSONAL", "text": "Buy milk", "complete_ts": 0},
+        ]
+        calls = []
+
+        def fake_slack_api(method, *, payload=None, token=None):
+            calls.append((method, payload))
+            if method == "reminders.list":
+                return {"ok": True, "reminders": existing_reminders}
+            if method == "reminders.add":
+                return {"ok": True, "reminder": {"id": "RmNEW31", "text": payload["text"]}}
+            if method == "reminders.complete":
+                return {"ok": True}
+            raise AssertionError(method)
+
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            res = sb.sync_decision_reminders(
+                xs,
+                token="xoxp-test",
+                user="U0CMTD3TRL4",
+                due_in=3600,
+                now=1800000000,
+                comments_by_key=comments_by_key,
+                slack_api=fake_slack_api,
+            )
+
+        self.assertEqual(res["open_decisions"], 2)
+        self.assertEqual([c["ref"] for c in res["created"]], ["#31"])
+        self.assertEqual(res["created"][0]["id"], "RmNEW31")
+        self.assertEqual(res["created"][0]["time"], 1800003600)
+        self.assertIn("[Brain Core #31] [P1] Ship v2 today?", res["created"][0]["text"])
+        self.assertIn("Recommend: Yes", res["created"][0]["text"])
+        self.assertIn("Choices: Yes/No/Ask", res["created"][0]["text"])
+        self.assertIn("https://github.com/TimurBerdiev/brain-core/issues/31", res["created"][0]["text"])
+        self.assertEqual([k["id"] for k in res["kept"]], ["RmKEEP"])
+        completed_ids = {c["id"] for c in res["completed"]}
+        self.assertEqual(completed_ids, {"RmDONE", "RmDUP"})
+        self.assertNotIn("RmPERSONAL", completed_ids)
+        self.assertNotIn("RmALREADY", completed_ids)
+        add_calls = [p for m, p in calls if m == "reminders.add"]
+        self.assertEqual(len(add_calls), 1)
+        self.assertEqual(add_calls[0]["user"], "U0CMTD3TRL4")
+
+    def test_sync_dry_run_makes_no_mutating_calls(self):
+        xs = [make_issue(40, "Check dry run", ("input-needed", "p1"))]
+        calls = []
+
+        def fake_slack_api(method, *, payload=None, token=None):
+            calls.append(method)
+            if method == "reminders.list":
+                return {"ok": True, "reminders": [{"id": "RmOLD", "text": "[Brain Core #99] Old", "complete_ts": 0}]}
+            raise AssertionError(f"unexpected mutating call: {method}")
+
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            res = sb.sync_decision_reminders(
+                xs,
+                token="xoxp-test",
+                dry_run=True,
+                comments_by_key={40: []},
+                slack_api=fake_slack_api,
+            )
+
+        self.assertTrue(res["dry_run"])
+        self.assertEqual(calls, ["reminders.list"])
+        self.assertEqual(len(res["created"]), 1)
+        self.assertNotIn("Choices:", res["created"][0]["text"])
+        self.assertEqual([c["id"] for c in res["completed"]], ["RmOLD"])
+
+    def test_resolve_slack_user_token_validation(self):
+        with patch.dict("os.environ", {}, clear=True):
+            with self.assertRaisesRegex(SystemExit, "SLACK_USER_TOKEN"):
+                sb.resolve_slack_user_token()
+        with self.assertRaisesRegex(SystemExit, "not a bot token"):
+            sb.resolve_slack_user_token("xoxb-123")
+        self.assertEqual(sb.resolve_slack_user_token("  xoxp-valid  "), "xoxp-valid")
+
+
 if __name__ == "__main__":
     unittest.main()
