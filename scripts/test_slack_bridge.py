@@ -962,6 +962,40 @@ class SlackRemindersSyncTests(unittest.TestCase):
         markers = sb.extract_slack_reminders(issues_store[70]["body"])
         self.assertEqual(set(markers.keys()), {"UALICE", "UBOB"})
 
+    def test_sync_preserves_issue_edits_saved_during_reminders_add(self):
+        issue = make_issue(75, "Concurrent edit", ("input-needed", "p1"), body="## Goal\n\nOriginal")
+        issues_store = {75: dict(issue)}
+        comments_by_key = {75: [{"body": "<!-- card -->\n### Approve deploy?\n"}]}
+
+        def fake_iapi(k, path="", method="GET", body=None):
+            if method == "GET":
+                return dict(issues_store[k])
+            if method == "PATCH":
+                issues_store[k]["body"] = body["body"]
+                return dict(issues_store[k])
+            raise AssertionError((k, path, method))
+
+        def fake_slack_api(method, *, payload=None, token=None):
+            if method == "auth.test":
+                return {"ok": True, "user_id": "U111"}
+            if method == "reminders.add":
+                # Simulate a human editing the GitHub issue while reminders.add is in flight
+                issues_store[75]["body"] = "## Goal\n\nEdited during Slack call"
+                return {"ok": True, "reminder": {"id": "Rm75", "text": payload["text"]}}
+            raise AssertionError(method)
+
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            sb.sync_decision_reminders(
+                [dict(issue)],
+                token="xoxp-test",
+                comments_by_key=comments_by_key,
+                iapi=fake_iapi,
+                slack_api=fake_slack_api,
+            )
+
+        self.assertIn("Edited during Slack call", issues_store[75]["body"])
+        self.assertIn("user=U111 id=Rm75", issues_store[75]["body"])
+
 
 if __name__ == "__main__":
     unittest.main()

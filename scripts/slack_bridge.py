@@ -1232,8 +1232,11 @@ def sync_decision_reminders(
 
         res = slack_api("reminders.add", payload={"text": text, "time": due_ts}, token=token)
         reminder_id = (res.get("reminder") or {}).get("id") or "created"
-        new_body = upsert_slack_reminder_marker(latest_body, resolved_user_id, reminder_id, text_hash)
-        if new_body != latest_body:
+        # Re-read after the Slack HTTP call so edits saved during reminders.add are preserved.
+        post_add_issue = iapi(k)
+        post_add_body = (post_add_issue or {}).get("body") or ""
+        new_body = upsert_slack_reminder_marker(post_add_body, resolved_user_id, reminder_id, text_hash)
+        if new_body != post_add_body:
             iapi(k, "", "PATCH", {"body": new_body})
         created.append({"ref": rkey, "id": reminder_id, "hash": text_hash, "text": text, "time": due_ts})
 
