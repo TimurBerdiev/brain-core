@@ -13,4 +13,5 @@
 #   scripts/slack-bridge.sh reply [<ref>] --text "Yes — ship it" [--channel C... --thread-ts 123.456] [--reply-ts 123.789]
 #   scripts/slack-bridge.sh resolve-thread --channel C... --thread-ts 123.456
 #   scripts/slack-bridge.sh render-tracker [--owner Timur]
+#   scripts/slack-bridge.sh render-decisions-todo [--owner Timur] [--format markdown|json]
 exec python3 "$( dirname "${BASH_SOURCE[0]}" )/slack_bridge.py" "$@"
