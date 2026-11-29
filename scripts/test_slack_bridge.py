@@ -2,7 +2,7 @@
 import json
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import slack_bridge as sb
 import task
@@ -230,14 +230,14 @@ class CreateTaskTests(unittest.TestCase):
 
 
 class SetPriorityTests(unittest.TestCase):
-    def test_changes_priority_by_ref_preserving_labels_card_and_claim(self):
+    def test_changes_priority_by_ref_without_overwriting_concurrent_status_change(self):
         body = sb.build_task_body(channel="C1", thread_ts="100.200", card_ts="100.300")
         issue = make_issue(labels=("ready", "p1", "p2", "ws:boss", "agent:dev"), body=body)
-        updated = make_issue(labels=("ready", "p3", "ws:boss", "agent:dev"), body=body)
+        updated = make_issue(labels=("input-needed", "p3", "ws:boss", "agent:dev"), body=body)
 
         def fake_api(path, method="GET", data=None, **kwargs):
             if path.startswith("issues/12/comments?"):
-                return []
+                return [{"body": f"{task.CARD}\n### Ship it?"}]
             if path.startswith("labels?"):
                 return []
             self.assertEqual((method, path), ("POST", "labels"))
@@ -245,14 +245,21 @@ class SetPriorityTests(unittest.TestCase):
             return data
 
         with patch.object(task, "me", return_value="timurberdiev"), \
-                patch.object(task, "iapi", side_effect=[issue, updated]) as iapi:
+                patch.object(task, "iapi", side_effect=[issue, None, None, None, updated]) as iapi:
             out = sb.set_task_priority(3, task_ref="#12", iapi=iapi, api=fake_api,
                                        claims=lambda: {12: ("sha", "claim", "agent-1", 0)})
-        iapi.assert_called_with(12, "", "PATCH", {"labels": ["agent:dev", "p3", "ready", "ws:boss"]})
+        self.assertEqual(iapi.call_args_list, [
+            call(12),
+            call(12, "/labels", "POST", {"labels": ["p3"]}),
+            call(12, "/labels/p1", "DELETE"),
+            call(12, "/labels/p2", "DELETE"),
+            call(12),
+        ])
         self.assertTrue(out["changed"])
         self.assertEqual(out["priority"], 3)
         self.assertEqual((out["live_card"]["action"], out["live_card"]["ts"]), ("update", "100.300"))
-        self.assertIn("In progress · #12 (P3)", out["live_card"]["message"]["text"])
+        self.assertIn("Decision needed · #12 (P3)", out["live_card"]["message"]["text"])
+        self.assertIn("Ship it?", json.dumps(out["live_card"]["message"]))
         self.assertEqual(out["thread_reply"]["thread_ts"], "100.200")
         self.assertIn("Changed priority from P1 to P3.", json.dumps(out["thread_reply"]["message"]))
 

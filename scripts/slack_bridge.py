@@ -929,15 +929,19 @@ def set_task_priority(priority, *, task_ref=None, channel=None, thread_ts=None, 
     if issue.get("state") != "open" or "pull_request" in issue or not task.mine(issue):
         raise SystemExit(f"{ref} is not an open task in the owner's queue.")
 
-    comments = issue_comments(k, api=api)
     claims_map = claims()
     old_labels = task.labels(issue)
     previous_priority = task.prio(issue)
     label = f"p{priority}"
-    new_labels = old_labels - PRIORITY_LABELS | {label}
-    if new_labels != old_labels:
+    obsolete = (old_labels & PRIORITY_LABELS) - {label}
+    if label not in old_labels:
         ensure_task_labels([label], task.split(k)[0], api=api)
-        issue = iapi(k, "", "PATCH", {"labels": sorted(new_labels)})
+        iapi(k, "/labels", "POST", {"labels": [label]})
+    for old_label in sorted(obsolete):
+        iapi(k, f"/labels/{old_label}", "DELETE")
+    if label not in old_labels or obsolete:
+        issue = iapi(k)
+    comments = issue_comments(k, api=api)
 
     changed = priority != previous_priority
     note = f"Changed priority from P{previous_priority} to P{priority}." if changed else None
