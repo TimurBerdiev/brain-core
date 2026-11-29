@@ -315,5 +315,43 @@ class MultiRepoTests(unittest.TestCase):
             self.assertIn("claim #5 by b", git("--git-dir", other, "log", "-1", "--format=%s", "claim/5"))
 
 
+class SlackTodoSyncTests(unittest.TestCase):
+    """Raising a decision card pushes it to the owner's Slack To-dos when SLACK_USER_TOKEN is set."""
+
+    def run_set(self, env, sync=None):
+        import slack_bridge
+        a = types.SimpleNamespace(number=5, status="input-needed", card="### Ship it?", waiting_on="Ship it?", check_after=None)
+        sync = sync or (lambda issues, **kw: {"created": [{"text": "[Brain Core o/r#5] [P1] Ship it?\nmore"}]})
+        err = io.StringIO()
+        with patch.dict(task.os.environ, env, clear=False), patch.object(task, "assignment_guard"), \
+                patch.object(task, "post_card") as post, patch.object(task, "set_status") as st, \
+                patch.object(task, "iapi", return_value=issue(5, "input-needed")), \
+                patch.object(slack_bridge, "sync_decision_reminders", side_effect=sync) as run, \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            task.cmd_set(a)
+        post.assert_called_once()
+        st.assert_called_once()
+        return run, err.getvalue()
+
+    def test_card_with_token_syncs_only_that_issue(self):
+        run, err = self.run_set({"SLACK_USER_TOKEN": "xoxp-test"})
+        self.assertEqual([i["number"] for i in run.call_args.args[0]], [5])
+        self.assertIn("added Slack To-do: [Brain Core o/r#5] [P1] Ship it?", err)
+
+    def test_no_token_skips_slack(self):
+        with patch.dict(task.os.environ, {}, clear=False):
+            task.os.environ.pop("SLACK_USER_TOKEN", None)
+            run, err = self.run_set({})
+        run.assert_not_called()
+        self.assertEqual(err, "")
+
+    def test_slack_failure_never_fails_the_card(self):
+        def boom(issues, **kw):
+            raise SystemExit("Slack API reminders.add failed: invalid_auth")
+        run, err = self.run_set({"SLACK_USER_TOKEN": "xoxp-test"}, sync=boom)
+        run.assert_called_once()
+        self.assertIn("warning: Slack To-do sync for #5 failed: Slack API reminders.add failed: invalid_auth", err)
+
+
 if __name__ == "__main__":
     unittest.main()
