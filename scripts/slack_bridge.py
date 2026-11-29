@@ -947,19 +947,31 @@ def set_task_priority(priority, *, task_ref=None, channel=None, thread_ts=None, 
         raise SystemExit(f"{ref} is not an open task in the owner's queue.")
 
     claims_map = claims()
-    old_labels = task.labels(issue)
+    priorities = task.labels(issue) & PRIORITY_LABELS
     previous_priority = task.prio(issue)
     label = f"p{priority}"
-    obsolete = (old_labels & PRIORITY_LABELS) - {label}
-    if label not in old_labels:
-        ensure_task_labels([label], task.split(k)[0], api=api)
-        iapi(k, "/labels", "POST", {"labels": [label]})
-    for old_label in sorted(obsolete):
-        iapi(k, f"/labels/{old_label}", "DELETE")
-    pending = SLACK_PRIORITY_PENDING in old_labels
-    if pending:
+    label_ready = label in priorities
+    for _ in range(3):
+        if priorities == {label}:
+            break
+        if label not in priorities:
+            if not label_ready:
+                ensure_task_labels([label], task.split(k)[0], api=api)
+                label_ready = True
+            iapi(k, "/labels", "POST", {"labels": [label]})
+            issue = iapi(k)
+            priorities = task.labels(issue) & PRIORITY_LABELS
+        obsolete = priorities - {label}
+        if label in priorities and obsolete:
+            for old_label in sorted(obsolete):
+                iapi(k, f"/labels/{old_label}", "DELETE")
+            issue = iapi(k)
+            priorities = task.labels(issue) & PRIORITY_LABELS
+    if priorities != {label}:
+        raise SystemExit(f"Priority labels for {ref} changed concurrently; retry setting P{priority}.")
+
+    if SLACK_PRIORITY_PENDING in task.labels(issue):
         iapi(k, f"/labels/{SLACK_PRIORITY_PENDING}", "DELETE")
-    if label not in old_labels or obsolete or pending:
         issue = iapi(k)
     comments = issue_comments(k, api=api)
 

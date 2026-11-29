@@ -232,7 +232,8 @@ class CreateTaskTests(unittest.TestCase):
 class SetPriorityTests(unittest.TestCase):
     def test_changes_priority_by_ref_without_overwriting_concurrent_status_change(self):
         body = sb.build_task_body(channel="C1", thread_ts="100.200", card_ts="100.300")
-        issue = make_issue(labels=("ready", "p1", "p2", "ws:boss", "agent:dev"), body=body)
+        issue = make_issue(labels=("ready", "p1", "ws:boss", "agent:dev"), body=body)
+        overlapping = make_issue(labels=("input-needed", "p1", "p2", "p3", "ws:boss", "agent:dev"), body=body)
         updated = make_issue(labels=("input-needed", "p3", "ws:boss", "agent:dev"), body=body)
 
         def fake_api(path, method="GET", data=None, **kwargs):
@@ -245,12 +246,13 @@ class SetPriorityTests(unittest.TestCase):
             return data
 
         with patch.object(task, "me", return_value="timurberdiev"), \
-                patch.object(task, "iapi", side_effect=[issue, None, None, None, updated]) as iapi:
+                patch.object(task, "iapi", side_effect=[issue, None, overlapping, None, None, updated]) as iapi:
             out = sb.set_task_priority(3, task_ref="#12", iapi=iapi, api=fake_api,
                                        claims=lambda: {12: ("sha", "claim", "agent-1", 0)})
         self.assertEqual(iapi.call_args_list, [
             call(12),
             call(12, "/labels", "POST", {"labels": ["p3"]}),
+            call(12),
             call(12, "/labels/p1", "DELETE"),
             call(12, "/labels/p2", "DELETE"),
             call(12),
