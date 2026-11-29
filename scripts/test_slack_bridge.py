@@ -148,9 +148,9 @@ class CreateTaskTests(unittest.TestCase):
             with self.subTest(message=message):
                 def fake_api(path, method="GET", data=None, **kwargs):
                     if path.startswith("labels?"):
-                        return [{"name": name} for name in ("ready", "p1", "p2", "p3")]
+                        return [{"name": name} for name in ("ready", "p1", "p2", "p3", sb.SLACK_PRIORITY_PENDING)]
                     self.assertEqual((method, path), ("POST", "issues"))
-                    self.assertEqual(data["labels"], ["ready", f"p{priority}"])
+                    self.assertEqual(data["labels"], ["ready", f"p{priority}", sb.SLACK_PRIORITY_PENDING])
                     return make_issue(number=16, title=data["title"], labels=data["labels"], body=data["body"])
 
                 with patch.object(task, "registry", return_value={}), \
@@ -263,9 +263,13 @@ class SetPriorityTests(unittest.TestCase):
         self.assertEqual(out["thread_reply"]["thread_ts"], "100.200")
         self.assertIn("Changed priority from P1 to P3.", json.dumps(out["thread_reply"]["message"]))
 
-    def test_accepts_suggestion_by_thread_without_relabeling_or_milestone(self):
-        body = sb.build_task_body(channel="C1", thread_ts="100.200", card_ts="100.300")
-        issue = make_issue(labels=("input-needed", "p2"), body=body)
+    def test_keeps_suggestion_through_updates_until_accepted_by_thread(self):
+        body = "<!-- slack-priority: p2 No explicit urgency or deferral cue -->\n\n" + sb.build_task_body(
+            channel="C1", thread_ts="100.200", card_ts="100.300",
+        )
+        issue = make_issue(labels=("input-needed", "p2", sb.SLACK_PRIORITY_PENDING), body=body)
+        claimed = make_issue(labels=("ready", "p2", sb.SLACK_PRIORITY_PENDING), body=body)
+        confirmed = make_issue(labels=("input-needed", "p2"), body=body)
         card = f"{task.CARD}\n### Ship it?"
 
         def fake_api(path, method="GET", **kwargs):
@@ -276,8 +280,13 @@ class SetPriorityTests(unittest.TestCase):
             return [{"body": card}]
 
         with patch.object(task, "me", return_value="timurberdiev"), \
-                patch.object(task, "registry", return_value={}):
-            out = sb.set_task_priority(2, channel="C1", thread_ts="100.200", api=fake_api, claims=dict)
+                patch.object(task, "registry", return_value={}), \
+                patch.object(task, "iapi", side_effect=[None, confirmed]) as iapi:
+            refreshed = sb.render_hybrid_update(claimed, "claimed")
+            out = sb.set_task_priority(2, channel="C1", thread_ts="100.200", api=fake_api, iapi=iapi, claims=dict)
+        self.assertIn("Suggested priority: P2 (No explicit urgency or deferral cue)", refreshed["live_card"]["message"]["text"])
+        self.assertIn("Accept P2", json.dumps(refreshed["live_card"]["message"]))
+        self.assertEqual(iapi.call_args_list, [call(12, f"/labels/{sb.SLACK_PRIORITY_PENDING}", "DELETE"), call(12)])
         self.assertFalse(out["changed"])
         self.assertIsNone(out["thread_reply"])
         self.assertEqual(out["live_card"]["action"], "update")

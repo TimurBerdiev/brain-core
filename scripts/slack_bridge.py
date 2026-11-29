@@ -24,6 +24,7 @@ QUESTION = "<!-- question -->"
 SLACK_THREAD_RE = re.compile(r"<!--\s*slack-thread:\s*channel=([^\s>]+)\s+ts=([^\s>]+)\s*-->")
 SLACK_CARD_RE = re.compile(r"<!--\s*slack-card:\s*channel=([^\s>]+)\s+ts=([^\s>]+)\s*-->")
 SLACK_REPLY_RE = re.compile(r"<!--\s*slack-reply:\s*ts=([^\s>]+)\s*-->")
+SLACK_PRIORITY_RE = re.compile(r"(?m)^<!-- slack-priority: p([123]) ([^\n]+) -->$")
 SLACK_REMINDER_RE = re.compile(
     r"<!--\s*slack-reminder:\s*user=([^\s>]+)\s+id=([^\s>]+)\s+hash=([0-9a-f]+)\s*-->"
 )
@@ -36,6 +37,7 @@ MILESTONE_EVENTS = frozenset({"claimed", "blocked", "decision_answered", "priori
 ROUTINE_EVENTS = frozenset({"created", "log", "status"})
 ALL_EVENTS = MILESTONE_EVENTS | ROUTINE_EVENTS
 PRIORITY_LABELS = {"p1", "p2", "p3"}
+SLACK_PRIORITY_PENDING = "slack:priority-pending"
 
 _YES_WORDS = ("yes", "approve", "approved", "lgtm", "ship it")
 _NO_WORDS = ("no", "reject", "rejected", "decline", "declined")
@@ -335,15 +337,16 @@ def suggest_priority(text):
     return 2, "No explicit urgency or deferral cue"
 
 
-def render_creation_card(issue, suggestion):
-    live_card = render_hybrid_update(issue, "created")["live_card"]
-    if suggestion is None:
-        return live_card
-    priority, reason = suggestion
+def add_priority_confirmation(issue, message):
+    if SLACK_PRIORITY_PENDING not in task.labels(issue):
+        return
+    match = SLACK_PRIORITY_RE.search(issue.get("body") or "")
+    if match is None:
+        return
+    priority, reason = int(match[1]), match[2]
     ref = task.ref(task.key(issue))
     summary = f"Suggested priority: P{priority} ({reason})"
     instructions = "Reply P1/P2/P3 to accept or change it."
-    message = live_card["message"]
     message["text"] += f"\n{summary}\n{instructions}"
     message["blocks"].extend([
         {"type": "section", "text": {"type": "mrkdwn", "text": f"{summary}\n{instructions}"}},
@@ -361,15 +364,18 @@ def render_creation_card(issue, suggestion):
             ],
         },
     ])
-    return live_card
 
 
 def ensure_task_labels(labels, repo_name, *, api):
     kw = {"repo_name": repo_name} if repo_name else {}
     existing_labels = {l["name"] for l in api("labels?per_page=100", paginate=True, **kw)}
     for name in labels:
-        if name in task.LABELS and name not in existing_labels:
-            color, desc = task.LABELS[name]
+        definition = (
+            ("ededed", "Slack priority suggestion awaiting confirmation")
+            if name == SLACK_PRIORITY_PENDING else task.LABELS.get(name)
+        )
+        if definition is not None and name not in existing_labels:
+            color, desc = definition
             api("labels", "POST", {"name": name, "color": color, "description": desc}, **kw)
 
 
@@ -390,10 +396,9 @@ def create_task_from_slack(
 ):
     parsed = parse_slack_task(text, default_priority=None)
     prio = priority if priority is not None else parsed["priority"]
-    suggestion = None
+    reason = None
     if prio is None:
-        suggestion = suggest_priority(f"{parsed['title']}\n{parsed['description']}")
-        prio = suggestion[0]
+        prio, reason = suggest_priority(f"{parsed['title']}\n{parsed['description']}")
     is_backlog = backlog or parsed["backlog"]
     workstreams = list(dict.fromkeys([*(ws or []), *parsed["ws"]]))
     target_repo = repo_name if repo_name is not None else parsed["repo"]
@@ -411,6 +416,9 @@ def create_task_from_slack(
     status_name = "backlog" if is_backlog else "ready"
     labels = [status_name, f"p{prio}"] + [f"ws:{w}" for w in workstreams]
     body = build_task_body(parsed["description"], channel=channel, thread_ts=thread_ts, card_ts=card_ts, permalink=permalink)
+    if reason is not None:
+        labels.append(SLACK_PRIORITY_PENDING)
+        body = f"<!-- slack-priority: p{prio} {reason} -->\n\n{body}"
     payload = {"title": parsed["title"], "body": body, "labels": labels, **({"assignees": assignees} if assignees else {})}
 
     if dry_run:
@@ -429,7 +437,7 @@ def create_task_from_slack(
             "dry_run": True,
             "repo": task.full(r),
             "payload": payload,
-            "live_card": render_creation_card(fake_issue, suggestion),
+            "live_card": render_hybrid_update(fake_issue, "created")["live_card"],
             "slack_message": render_progress_message(fake_issue, "created"),
         }
 
@@ -481,7 +489,7 @@ def create_task_from_slack(
         "assignees": task.assignees(created),
         "slack_thread": {"channel": channel, "ts": thread_ts} if channel and thread_ts else None,
         "slack_card": {"channel": channel, "ts": card_ts} if channel and card_ts else None,
-        "live_card": render_creation_card(created, suggestion),
+        "live_card": render_hybrid_update(created, "created")["live_card"],
         "slack_message": render_progress_message(created, "created"),
     }
 
@@ -712,7 +720,10 @@ def render_task_card(issue, *, comments=None, claims=None, event=None, agent=Non
         "elements": [{"type": "mrkdwn", "text": f"Live task card · Brain Core source of truth · <{url}|Open {ref_str} in GitHub>"}],
     })
     fallback = f"{header_text}: {issue.get('title', '')} ({url})"
-    return {"text": fallback, "blocks": blocks}
+    message = {"text": fallback, "blocks": blocks}
+    if st not in ("done", "dropped"):
+        add_priority_confirmation(issue, message)
+    return message
 
 
 def render_hybrid_update(issue, event, *, comments=None, claims=None, agent=None, note=None, mode="display"):
@@ -939,7 +950,10 @@ def set_task_priority(priority, *, task_ref=None, channel=None, thread_ts=None, 
         iapi(k, "/labels", "POST", {"labels": [label]})
     for old_label in sorted(obsolete):
         iapi(k, f"/labels/{old_label}", "DELETE")
-    if label not in old_labels or obsolete:
+    pending = SLACK_PRIORITY_PENDING in old_labels
+    if pending:
+        iapi(k, f"/labels/{SLACK_PRIORITY_PENDING}", "DELETE")
+    if label not in old_labels or obsolete or pending:
         issue = iapi(k)
     comments = issue_comments(k, api=api)
 
