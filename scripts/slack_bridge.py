@@ -24,7 +24,9 @@ QUESTION = "<!-- question -->"
 SLACK_THREAD_RE = re.compile(r"<!--\s*slack-thread:\s*channel=([^\s>]+)\s+ts=([^\s>]+)\s*-->")
 SLACK_CARD_RE = re.compile(r"<!--\s*slack-card:\s*channel=([^\s>]+)\s+ts=([^\s>]+)\s*-->")
 SLACK_REPLY_RE = re.compile(r"<!--\s*slack-reply:\s*ts=([^\s>]+)\s*-->")
-SLACK_REMINDER_RE = re.compile(r"<!--\s*slack-reminder:\s*id=([^\s>]+)\s+hash=([0-9a-f]+)\s*-->")
+SLACK_REMINDER_RE = re.compile(
+    r"<!--\s*slack-reminder:\s*user=([^\s>]+)\s+id=([^\s>]+)\s+hash=([0-9a-f]+)\s*-->"
+)
 _ISSUE_URL_REPO_RE = re.compile(r"^https?://[^/]+/([^/]+/[^/]+)/issues/(\d+)$")
 HEADER_MAX = 150
 SECTION_MAX = 3000
@@ -50,22 +52,33 @@ def slack_reply_marker(reply_ts):
     return f"<!-- slack-reply: ts={reply_ts} -->"
 
 
-def slack_reminder_marker(reminder_id, text_hash):
-    return f"<!-- slack-reminder: id={reminder_id} hash={text_hash} -->"
+def slack_reminder_marker(user_id, reminder_id, text_hash):
+    return f"<!-- slack-reminder: user={user_id} id={reminder_id} hash={text_hash} -->"
 
 
-def extract_slack_reminder(body):
-    """Return (reminder_id, text_hash) from an issue body, or None."""
-    m = SLACK_REMINDER_RE.search(body or "")
-    return (m.group(1), m.group(2)) if m else None
+def extract_slack_reminders(body):
+    """Return {slack_user_id: (reminder_id, text_hash)} for all per-user reminder markers in an issue body."""
+    out = {}
+    for m in SLACK_REMINDER_RE.finditer(body or ""):
+        out[m.group(1)] = (m.group(2), m.group(3))
+    return out
 
 
-def upsert_slack_reminder_marker(body, reminder_id, text_hash):
-    """Insert or replace the durable Slack reminder marker in a GitHub issue body."""
-    marker = slack_reminder_marker(reminder_id, text_hash)
+def upsert_slack_reminder_marker(body, user_id, reminder_id, text_hash):
+    """Insert or replace the durable per-user Slack reminder marker in a GitHub issue body."""
+    marker = slack_reminder_marker(user_id, reminder_id, text_hash)
     text = body or ""
-    if SLACK_REMINDER_RE.search(text):
-        return SLACK_REMINDER_RE.sub(lambda _m: marker, text, count=1)
+    user_re = re.compile(
+        rf"<!--\s*slack-reminder:\s*user={re.escape(user_id)}\s+id=[^\s>]+\s+hash=[0-9a-f]+\s*-->"
+    )
+    if user_re.search(text):
+        return user_re.sub(lambda _m: marker, text, count=1)
+    last_reminder = None
+    for m in SLACK_REMINDER_RE.finditer(text):
+        last_reminder = m
+    if last_reminder is not None:
+        end = last_reminder.end()
+        return text[:end] + "\n" + marker + text[end:]
     for pattern in (SLACK_CARD_RE, SLACK_THREAD_RE):
         m = pattern.search(text)
         if m:
@@ -1139,6 +1152,7 @@ def sync_decision_reminders(
     all_issues,
     *,
     token=None,
+    user_id=None,
     due_in=86400,
     now=None,
     dry_run=False,
@@ -1151,10 +1165,11 @@ def sync_decision_reminders(
 
     Slack's public `reminders.list` / `reminders.complete` endpoints do not return or resolve
     reminders created for modern Slack To-dos, so this sync is intentionally one-way:
-    - Creates each open `input-needed` decision reminder at most once via `reminders.add`.
-    - Deduplicates via a durable `<!-- slack-reminder: id=... hash=... -->` marker on the GitHub issue
-      (rather than `reminders.list`), so repeated runs never create duplicates.
-    - Creates a new reminder only if a follow-up decision card changes the reminder text hash.
+    - Creates each open `input-needed` decision reminder at most once per Slack user via `reminders.add`.
+    - Deduplicates via a durable per-user `<!-- slack-reminder: user=... id=... hash=... -->` marker
+      on the GitHub issue (rather than `reminders.list`), so repeated runs never create duplicates
+      and multiple teammates syncing a shared decision each get their own reminder.
+    - Creates a new reminder only if a follow-up decision card changes the decision substance hash.
     - Never claims automatic completion: GitHub Issues remain the source of truth, and reminders
       are checked off manually in Slack's To-dos tab once answered.
     """
@@ -1169,6 +1184,23 @@ def sync_decision_reminders(
 
     todos = collect_decision_todos(all_issues, comments_by_key=comments_by_key, api=api)
 
+    resolved_user_id = user_id
+    if todos and not dry_run and not resolved_user_id:
+        auth = slack_api("auth.test", token=token)
+        resolved_user_id = (auth.get("user_id") or "").strip()
+        if not resolved_user_id:
+            raise SystemExit("Slack API auth.test did not return a user_id for SLACK_USER_TOKEN.")
+
+    def _match_existing(body, text_hash):
+        reminders_map = extract_slack_reminders(body)
+        if resolved_user_id:
+            entry = reminders_map.get(resolved_user_id)
+            return entry if (entry and entry[1] == text_hash) else None
+        for entry in reminders_map.values():
+            if entry[1] == text_hash:
+                return entry
+        return None
+
     base_now = time.time() if now is None else now
     due_ts = int(base_now + due_in)
 
@@ -1180,8 +1212,8 @@ def sync_decision_reminders(
         k, issue = issues_by_rkey[rkey.lower()]
         text = format_decision_reminder_text(t)
         text_hash = decision_reminder_hash(t)
-        existing = extract_slack_reminder(issue.get("body"))
-        if existing and existing[1] == text_hash:
+        existing = _match_existing(issue.get("body"), text_hash)
+        if existing:
             skipped.append({"ref": rkey, "id": existing[0], "hash": existing[1], "text": text})
             continue
 
@@ -1190,17 +1222,17 @@ def sync_decision_reminders(
             continue
 
         # Re-read the latest issue body before creating a Slack reminder so concurrent runs
-        # do not double-create and PATCH never overwrites concurrent body edits.
+        # do not double-create.
         latest_issue = iapi(k)
         latest_body = (latest_issue or {}).get("body") or ""
-        latest_existing = extract_slack_reminder(latest_body)
-        if latest_existing and latest_existing[1] == text_hash:
+        latest_existing = _match_existing(latest_body, text_hash)
+        if latest_existing:
             skipped.append({"ref": rkey, "id": latest_existing[0], "hash": latest_existing[1], "text": text})
             continue
 
         res = slack_api("reminders.add", payload={"text": text, "time": due_ts}, token=token)
         reminder_id = (res.get("reminder") or {}).get("id") or "created"
-        new_body = upsert_slack_reminder_marker(latest_body, reminder_id, text_hash)
+        new_body = upsert_slack_reminder_marker(latest_body, resolved_user_id, reminder_id, text_hash)
         if new_body != latest_body:
             iapi(k, "", "PATCH", {"body": new_body})
         created.append({"ref": rkey, "id": reminder_id, "hash": text_hash, "text": text, "time": due_ts})
@@ -1208,6 +1240,7 @@ def sync_decision_reminders(
     return {
         "dry_run": dry_run,
         "mode": "one-way",
+        "user_id": resolved_user_id,
         "open_decisions": len(todos),
         "created": created,
         "skipped": skipped,

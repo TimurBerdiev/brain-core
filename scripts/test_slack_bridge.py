@@ -669,6 +669,8 @@ class SlackRemindersSyncTests(unittest.TestCase):
 
         def fake_slack_api(method, *, payload=None, token=None):
             slack_calls.append((method, payload))
+            if method == "auth.test":
+                return {"ok": True, "user_id": "U111"}
             if method == "reminders.add":
                 return {"ok": True, "reminder": {"id": "RmNEW31", "text": payload["text"]}}
             raise AssertionError(f"unexpected Slack call: {method}")
@@ -696,14 +698,14 @@ class SlackRemindersSyncTests(unittest.TestCase):
         self.assertIn("Choices: Yes/No/Ask", res1["created"][0]["text"])
         self.assertIn("https://github.com/TimurBerdiev/brain-core/issues/31", res1["created"][0]["text"])
         self.assertEqual(res1["skipped"], [])
-        self.assertEqual([m for m, _ in slack_calls], ["reminders.add"])
-        self.assertNotIn("user", slack_calls[0][1])
+        self.assertEqual([m for m, _ in slack_calls], ["auth.test", "reminders.add"])
+        self.assertNotIn("user", slack_calls[1][1])
         self.assertEqual(len(gh_patches), 1)
         self.assertIn("<!-- slack-thread: channel=C1 ts=111.222 -->", issues_store[31]["body"])
-        self.assertIn(f"<!-- slack-reminder: id=RmNEW31 hash={res1['created'][0]['hash']} -->", issues_store[31]["body"])
+        self.assertIn(f"<!-- slack-reminder: user=U111 id=RmNEW31 hash={res1['created'][0]['hash']} -->", issues_store[31]["body"])
         self.assertIn("## Goal\n\nShip v2", issues_store[31]["body"])
 
-        # Second sync with updated issue body: zero Slack calls, zero GitHub writes
+        # Second sync with updated issue body: auth.test only (no reminders.add), zero GitHub writes
         slack_calls.clear()
         gh_patches.clear()
         with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
@@ -719,7 +721,7 @@ class SlackRemindersSyncTests(unittest.TestCase):
 
         self.assertEqual(res2["created"], [])
         self.assertEqual([s["id"] for s in res2["skipped"]], ["RmNEW31"])
-        self.assertEqual(slack_calls, [])
+        self.assertEqual([m for m, _ in slack_calls], ["auth.test"])
         self.assertEqual(gh_patches, [])
 
     def test_sync_rechecks_latest_issue_body_before_creating(self):
@@ -728,7 +730,7 @@ class SlackRemindersSyncTests(unittest.TestCase):
             todo = sb.collect_decision_todos([stale_issue], comments_by_key={35: []})[0]
             expected_hash = sb.decision_reminder_hash(todo)
         latest_issue = dict(stale_issue)
-        latest_issue["body"] = sb.upsert_slack_reminder_marker(stale_issue["body"], "RmEXISTING", expected_hash)
+        latest_issue["body"] = sb.upsert_slack_reminder_marker(stale_issue["body"], "U111", "RmEXISTING", expected_hash)
 
         slack_calls = []
 
@@ -739,7 +741,9 @@ class SlackRemindersSyncTests(unittest.TestCase):
 
         def fake_slack_api(method, *, payload=None, token=None):
             slack_calls.append(method)
-            raise AssertionError("should not call Slack when latest body already has marker")
+            if method == "auth.test":
+                return {"ok": True, "user_id": "U111"}
+            raise AssertionError("should not call reminders.add when latest body already has marker")
 
         with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
             res = sb.sync_decision_reminders(
@@ -752,10 +756,10 @@ class SlackRemindersSyncTests(unittest.TestCase):
 
         self.assertEqual(res["created"], [])
         self.assertEqual([s["id"] for s in res["skipped"]], ["RmEXISTING"])
-        self.assertEqual(slack_calls, [])
+        self.assertEqual(slack_calls, ["auth.test"])
 
     def test_sync_creates_new_reminder_when_followup_decision_changes_and_replaces_marker(self):
-        old_body = "<!-- slack-reminder: id=RmOLD50 hash=000000000000 -->\n\n## Goal\n\nMigrate billing"
+        old_body = "<!-- slack-reminder: user=U111 id=RmOLD50 hash=000000000000 -->\n\n## Goal\n\nMigrate billing"
         issue50 = make_issue(50, "Billing migration", ("input-needed", "p1"), body=old_body, assignees=("timurberdiev",))
         issues_store = {50: dict(issue50)}
         comments_by_key = {
@@ -773,6 +777,8 @@ class SlackRemindersSyncTests(unittest.TestCase):
 
         def fake_slack_api(method, *, payload=None, token=None):
             slack_calls.append(method)
+            if method == "auth.test":
+                return {"ok": True, "user_id": "U111"}
             if method == "reminders.add":
                 return {"ok": True, "reminder": {"id": "RmFRESH50", "text": payload["text"]}}
             raise AssertionError(method)
@@ -786,12 +792,12 @@ class SlackRemindersSyncTests(unittest.TestCase):
                 slack_api=fake_slack_api,
             )
 
-        self.assertEqual(slack_calls, ["reminders.add"])
+        self.assertEqual(slack_calls, ["auth.test", "reminders.add"])
         self.assertEqual([c["id"] for c in res["created"]], ["RmFRESH50"])
         self.assertIn("Enable Stripe live mode now?", res["created"][0]["text"])
         self.assertIn("Choices: Now/Later/Ask", res["created"][0]["text"])
         self.assertEqual(issues_store[50]["body"].count("<!-- slack-reminder:"), 1)
-        self.assertIn("id=RmFRESH50", issues_store[50]["body"])
+        self.assertIn("user=U111 id=RmFRESH50", issues_store[50]["body"])
         self.assertNotIn("RmOLD50", issues_store[50]["body"])
 
     def test_sync_dry_run_makes_no_mutating_calls(self):
@@ -846,6 +852,8 @@ class SlackRemindersSyncTests(unittest.TestCase):
             raise AssertionError((k, path, method))
 
         def fake_slack_api(method, *, payload=None, token=None):
+            if method == "auth.test":
+                return {"ok": True, "user_id": "U111"}
             if method == "reminders.add":
                 return {"ok": True, "reminder": {"id": "Rm60", "text": payload["text"]}}
             raise AssertionError(method)
@@ -878,6 +886,8 @@ class SlackRemindersSyncTests(unittest.TestCase):
 
         def fake_slack_api(method, *, payload=None, token=None):
             slack_calls.append(method)
+            if method == "auth.test":
+                return {"ok": True, "user_id": "U111"}
             if method == "reminders.add":
                 return {"ok": True, "reminder": {"id": "Rm65", "text": payload["text"]}}
             raise AssertionError(method)
@@ -906,7 +916,51 @@ class SlackRemindersSyncTests(unittest.TestCase):
 
         self.assertEqual(res2["created"], [])
         self.assertEqual([s["id"] for s in res2["skipped"]], ["Rm65"])
-        self.assertEqual(slack_calls, [])
+        self.assertEqual(slack_calls, ["auth.test"])
+
+    def test_sync_isolates_markers_per_slack_account_on_shared_decisions(self):
+        issue = make_issue(70, "Shared decision", ("input-needed", "p1"))
+        issues_store = {70: dict(issue)}
+        comments_by_key = {70: [{"body": "<!-- card -->\n### Approve shared plan?\n"}]}
+
+        def fake_iapi(k, path="", method="GET", body=None):
+            if method == "GET":
+                return dict(issues_store[k])
+            if method == "PATCH":
+                issues_store[k]["body"] = body["body"]
+                return dict(issues_store[k])
+            raise AssertionError((k, path, method))
+
+        def slack_for(uid, rid):
+            def _call(method, *, payload=None, token=None):
+                if method == "auth.test":
+                    return {"ok": True, "user_id": uid}
+                if method == "reminders.add":
+                    return {"ok": True, "reminder": {"id": rid, "text": payload["text"]}}
+                raise AssertionError(method)
+            return _call
+
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            r_alice = sb.sync_decision_reminders(
+                [issues_store[70]], token="xoxp-alice", comments_by_key=comments_by_key,
+                iapi=fake_iapi, slack_api=slack_for("UALICE", "RmALICE"),
+            )
+            r_bob = sb.sync_decision_reminders(
+                [issues_store[70]], token="xoxp-bob", comments_by_key=comments_by_key,
+                iapi=fake_iapi, slack_api=slack_for("UBOB", "RmBOB"),
+            )
+            # Re-sync for Alice skips without disturbing Bob
+            r_alice_again = sb.sync_decision_reminders(
+                [issues_store[70]], token="xoxp-alice", comments_by_key=comments_by_key,
+                iapi=fake_iapi, slack_api=slack_for("UALICE", "RmUNUSED"),
+            )
+
+        self.assertEqual([c["id"] for c in r_alice["created"]], ["RmALICE"])
+        self.assertEqual([c["id"] for c in r_bob["created"]], ["RmBOB"])
+        self.assertEqual(r_alice_again["created"], [])
+        self.assertEqual([s["id"] for s in r_alice_again["skipped"]], ["RmALICE"])
+        markers = sb.extract_slack_reminders(issues_store[70]["body"])
+        self.assertEqual(set(markers.keys()), {"UALICE", "UBOB"})
 
 
 if __name__ == "__main__":
