@@ -337,19 +337,23 @@ def suggest_priority(text):
     return 2, "No explicit urgency or deferral cue"
 
 
-def add_priority_confirmation(issue, message):
+def add_priority_confirmation(issue, message, *, mode):
     if SLACK_PRIORITY_PENDING not in task.labels(issue):
         return
     match = SLACK_PRIORITY_RE.search(issue.get("body") or "")
     if match is None:
         return
     priority, reason = int(match[1]), match[2]
-    ref = task.ref(task.key(issue))
     summary = f"Suggested priority: P{priority} ({reason})"
     instructions = "Reply P1/P2/P3 to accept or change it."
     message["text"] += f"\n{summary}\n{instructions}"
-    message["blocks"].extend([
+    message["blocks"].append(
         {"type": "section", "text": {"type": "mrkdwn", "text": f"{summary}\n{instructions}"}},
+    )
+    if mode != "interactive":
+        return
+    ref = task.ref(task.key(issue))
+    message["blocks"].append(
         {
             "type": "actions",
             "elements": [
@@ -363,7 +367,7 @@ def add_priority_confirmation(issue, message):
                 for choice in (1, 2, 3)
             ],
         },
-    ])
+    )
 
 
 def ensure_task_labels(labels, repo_name, *, api):
@@ -392,6 +396,7 @@ def create_task_from_slack(
     assignee=None,
     backlog=False,
     dry_run=False,
+    mode="interactive",
     api=task.api,
 ):
     parsed = parse_slack_task(text, default_priority=None)
@@ -437,7 +442,7 @@ def create_task_from_slack(
             "dry_run": True,
             "repo": task.full(r),
             "payload": payload,
-            "live_card": render_hybrid_update(fake_issue, "created")["live_card"],
+            "live_card": render_hybrid_update(fake_issue, "created", mode=mode)["live_card"],
             "slack_message": render_progress_message(fake_issue, "created"),
         }
 
@@ -466,6 +471,7 @@ def create_task_from_slack(
                     "created",
                     comments=existing_comments,
                     note="Already tracked from this thread.",
+                    mode=mode if SLACK_PRIORITY_PENDING in task.labels(existing) else "display",
                 )["live_card"],
                 "slack_message": render_progress_message(existing, "created", note="Already tracked from this thread."),
             }
@@ -489,7 +495,7 @@ def create_task_from_slack(
         "assignees": task.assignees(created),
         "slack_thread": {"channel": channel, "ts": thread_ts} if channel and thread_ts else None,
         "slack_card": {"channel": channel, "ts": card_ts} if channel and card_ts else None,
-        "live_card": render_hybrid_update(created, "created")["live_card"],
+        "live_card": render_hybrid_update(created, "created", mode=mode)["live_card"],
         "slack_message": render_progress_message(created, "created"),
     }
 
@@ -722,7 +728,7 @@ def render_task_card(issue, *, comments=None, claims=None, event=None, agent=Non
     fallback = f"{header_text}: {issue.get('title', '')} ({url})"
     message = {"text": fallback, "blocks": blocks}
     if st not in ("done", "dropped"):
-        add_priority_confirmation(issue, message)
+        add_priority_confirmation(issue, message, mode=mode)
     return message
 
 
@@ -1376,6 +1382,7 @@ def main():
     cr.add_argument("--assignee")
     cr.add_argument("--backlog", action="store_true")
     cr.add_argument("--dry-run", action="store_true")
+    cr.add_argument("--mode", choices=["display", "interactive"], default="interactive")
 
     sp = sub.add_parser("set-priority", help="Accept or change a task priority and render the Slack update")
     sp.add_argument("ref", nargs="?")
@@ -1458,6 +1465,7 @@ def main():
             assignee=a.assignee,
             backlog=a.backlog,
             dry_run=a.dry_run,
+            mode=a.mode,
         )
         print(json.dumps(out, indent=2))
     elif a.cmd == "set-priority":

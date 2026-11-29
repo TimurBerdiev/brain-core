@@ -51,6 +51,8 @@ scripts/slack-bridge.sh set-priority --channel CHANNEL_ID --thread-ts MESSAGE_TS
 
 An explicit priority (for example, `P1: Fix login` or `--priority 1`) keeps the existing behavior. Otherwise, `create` suggests and applies P1 for urgency cues (`urgent`, `asap`, `today`, `blocker`), P3 for deferral cues (`someday`, `maybe`, `later`, `idea`), or P2 if neither is found; urgency wins if both match.
 
+For Slack clients that cannot post buttons, use `create --mode display` to show only the suggestion and reply instructions. On subsequent card renders, use `render-update --mode interactive` if buttons are supported.
+
 The Slack caller posts `live_card.message` from `create` and records its timestamp with `link-card`. For suggested priorities, the card shows the reason, an accept button and two alternatives, and instructions to reply `P1`, `P2`, or `P3`. Route `brain_priority_1` through `brain_priority_3` button actions (JSON `value` with `ref` and numeric `priority`) or those thread replies from the task owner to `set-priority`. Apply the returned `live_card` to clear the confirmation controls. A change updates the GitHub priority label and returns a `priority_changed` milestone in `thread_reply`; accepting the existing priority returns no milestone.
 
 ## Start a workspace

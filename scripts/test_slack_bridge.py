@@ -282,10 +282,13 @@ class SetPriorityTests(unittest.TestCase):
         with patch.object(task, "me", return_value="timurberdiev"), \
                 patch.object(task, "registry", return_value={}), \
                 patch.object(task, "iapi", side_effect=[None, confirmed]) as iapi:
-            refreshed = sb.render_hybrid_update(claimed, "claimed")
+            refreshed = sb.render_hybrid_update(claimed, "claimed", mode="interactive")
+            display = sb.render_hybrid_update(claimed, "claimed", mode="display")["live_card"]["message"]
             out = sb.set_task_priority(2, channel="C1", thread_ts="100.200", api=fake_api, iapi=iapi, claims=dict)
         self.assertIn("Suggested priority: P2 (No explicit urgency or deferral cue)", refreshed["live_card"]["message"]["text"])
         self.assertIn("Accept P2", json.dumps(refreshed["live_card"]["message"]))
+        self.assertIn("Reply P1/P2/P3 to accept or change it.", display["text"])
+        self.assertNotIn("actions", [block["type"] for block in display["blocks"]])
         self.assertEqual(iapi.call_args_list, [call(12, f"/labels/{sb.SLACK_PRIORITY_PENDING}", "DELETE"), call(12)])
         self.assertFalse(out["changed"])
         self.assertIsNone(out["thread_reply"])
