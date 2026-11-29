@@ -653,8 +653,16 @@ class SlackRemindersSyncTests(unittest.TestCase):
             32: [{"body": "<!-- card -->\n### Use canary rollout?\nOptions: Canary | Full\n"}],
         }
         existing_reminders = [
-            {"id": "RmKEEP", "text": "[Brain Core TimurBerdiev/brain-core#32] [P2] Use canary rollout?", "complete_ts": 0},
-            {"id": "RmDUP", "text": "[Brain Core TimurBerdiev/brain-core#32] [P2] Use canary rollout? (dup)", "complete_ts": 0},
+            {
+                "id": "RmKEEP",
+                "text": "[Brain Core TimurBerdiev/brain-core#32] [P2] Use canary rollout? — Owner: @timurberdiev — Choices: Canary/Full/Ask — <https://github.com/TimurBerdiev/brain-core/issues/32>",
+                "complete_ts": 0,
+            },
+            {
+                "id": "RmDUP",
+                "text": "[Brain Core TimurBerdiev/brain-core#32] [P2] Use canary rollout? (dup)",
+                "complete_ts": 0,
+            },
             {"id": "RmDONE", "text": "[Brain Core TimurBerdiev/brain-core#33] [P1] Old decision?", "complete_ts": 0},
             {"id": "RmALREADY", "text": "[Brain Core TimurBerdiev/brain-core#34] [P1] Already completed", "complete_ts": 1700000000},
             {"id": "RmOTHER_WS_SAME_NUM", "text": "[Brain Core OtherOrg/other-brain#31] [P1] Different workspace", "complete_ts": 0},
@@ -740,6 +748,48 @@ class SlackRemindersSyncTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "not a bot token"):
             sb.resolve_slack_user_token("xoxb-123")
         self.assertEqual(sb.resolve_slack_user_token("  xoxp-valid  "), "xoxp-valid")
+
+    def test_sync_replaces_stale_reminder_when_decision_card_changes(self):
+        xs = [make_issue(50, "Billing migration", ("input-needed", "p1"), assignees=("timurberdiev",))]
+        comments_by_key = {
+            50: [{"body": "<!-- card -->\n### Enable Stripe live mode now?\nOptions: Now | Later\nRecommend: Later\n"}],
+        }
+        existing_reminders = [
+            {
+                "id": "RmSTALE50",
+                "text": "[Brain Core TimurBerdiev/brain-core#50] [P1] Ship to staging first? — Owner: @timurberdiev — Choices: Yes/No/Ask — https://github.com/TimurBerdiev/brain-core/issues/50",
+                "complete_ts": 0,
+            },
+        ]
+        calls = []
+
+        def fake_slack_api(method, *, payload=None, token=None):
+            calls.append((method, payload))
+            if method == "reminders.list":
+                return {"ok": True, "reminders": existing_reminders}
+            if method == "reminders.complete":
+                return {"ok": True}
+            if method == "reminders.add":
+                return {"ok": True, "reminder": {"id": "RmFRESH50", "text": payload["text"]}}
+            raise AssertionError(method)
+
+        with (
+            patch.object(task, "full", return_value="TimurBerdiev/brain-core"),
+            patch.object(task, "task_repos", return_value=[None]),
+        ):
+            res = sb.sync_decision_reminders(
+                xs,
+                token="xoxp-test",
+                comments_by_key=comments_by_key,
+                slack_api=fake_slack_api,
+            )
+
+        self.assertEqual(res["kept"], [])
+        self.assertEqual([c["id"] for c in res["completed"]], ["RmSTALE50"])
+        self.assertTrue(res["completed"][0]["replaced"])
+        self.assertEqual([c["id"] for c in res["created"]], ["RmFRESH50"])
+        self.assertIn("Enable Stripe live mode now?", res["created"][0]["text"])
+        self.assertIn("Choices: Now/Later/Ask", res["created"][0]["text"])
 
 
 if __name__ == "__main__":

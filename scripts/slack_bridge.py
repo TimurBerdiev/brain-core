@@ -1097,6 +1097,10 @@ def slack_api_call(method, *, payload=None, token=None, timeout=15):
     return body
 
 
+def _normalize_reminder_text(text):
+    return re.sub(r"<(https?://[^|>]+)(?:\|[^>]*)?>", r"\1", (text or "").strip())
+
+
 def sync_decision_reminders(
     all_issues,
     *,
@@ -1113,7 +1117,8 @@ def sync_decision_reminders(
 
     - Scopes reconciliation to the current Brain workspace's repos (`owner/repo#number`).
     - Creates a Reminder for each open `input-needed` issue not yet present.
-    - Keeps existing active Reminders for still-open decisions (no duplicates).
+    - Keeps existing active Reminders whose text matches the current decision card (no duplicates).
+    - Replaces stale Reminders when a follow-up decision card changes the question, recommendation, or choices.
     - Completes Brain Core Reminders for this workspace whose issues are no longer `input-needed`.
     - Never touches personal Reminders or Reminders belonging to other Brain workspaces.
     """
@@ -1158,15 +1163,22 @@ def sync_decision_reminders(
     for t in todos:
         rkey = reminder_key_for_item(t)
         lkey = rkey.lower()
+        text = format_decision_reminder_text(t)
+        norm_text = _normalize_reminder_text(text)
         existing = active_by_key.get(lkey) or []
-        if existing:
-            kept.append({"ref": rkey, "id": existing[0][1].get("id"), "text": existing[0][1].get("text", "")})
-            for dup_ref, dup in existing[1:]:
+        matching = [(ref_str, r) for ref_str, r in existing if _normalize_reminder_text(r.get("text")) == norm_text]
+        stale = [(ref_str, r) for ref_str, r in existing if _normalize_reminder_text(r.get("text")) != norm_text]
+        if matching:
+            kept.append({"ref": rkey, "id": matching[0][1].get("id"), "text": matching[0][1].get("text", "")})
+            for dup_ref, dup in [*matching[1:], *stale]:
                 if not dry_run:
                     slack_api("reminders.complete", payload={"reminder": dup["id"]}, token=token)
                 completed.append({"ref": dup_ref, "id": dup.get("id"), "text": dup.get("text", ""), "duplicate": True})
         else:
-            text = format_decision_reminder_text(t)
+            for stale_ref, old in stale:
+                if not dry_run:
+                    slack_api("reminders.complete", payload={"reminder": old["id"]}, token=token)
+                completed.append({"ref": stale_ref, "id": old.get("id"), "text": old.get("text", ""), "replaced": True})
             payload = {"text": text, "time": due_ts}
             reminder_id = None
             if not dry_run:
