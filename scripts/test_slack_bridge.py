@@ -131,10 +131,54 @@ class CreateTaskTests(unittest.TestCase):
         self.assertTrue(first["created"])
         self.assertEqual(first["ref"], "#15")
         self.assertEqual(first["priority"], 1)
+        self.assertNotIn("Suggested priority", first["live_card"]["message"]["text"])
+        self.assertNotIn("actions", [b["type"] for b in first["live_card"]["message"]["blocks"]])
         self.assertTrue(any(m == "POST" and p == "labels" and d["name"] == "p1" for m, p, d in calls))
         self.assertFalse(second["created"])
         self.assertTrue(second["duplicate"])
         self.assertEqual(second["ref"], "#15")
+
+    def test_plain_text_suggests_priority_and_creates_confirmation_card(self):
+        cases = [
+            ("Book the dentist appointment before Friday", 2, "No explicit urgency or deferral cue"),
+            ("Review the plan later\nNeed a decision ASAP", 1, "Urgency cue: “ASAP”"),
+            ("Maybe explore a new layout", 3, "Low-urgency cue: “Maybe”"),
+        ]
+        for message, priority, reason in cases:
+            with self.subTest(message=message):
+                def fake_api(path, method="GET", data=None, **kwargs):
+                    if path.startswith("labels?"):
+                        return [{"name": name} for name in ("ready", "p1", "p2", "p3")]
+                    self.assertEqual((method, path), ("POST", "issues"))
+                    self.assertEqual(data["labels"], ["ready", f"p{priority}"])
+                    return make_issue(number=16, title=data["title"], labels=data["labels"], body=data["body"])
+
+                with patch.object(task, "registry", return_value={}), \
+                        patch.object(task, "full", return_value="TimurBerdiev/brain-core"), \
+                        patch.object(task, "me", return_value="timurberdiev"):
+                    out = sb.create_task_from_slack(message, api=fake_api)
+                self.assertEqual(out["priority"], priority)
+                card = out["live_card"]["message"]
+                summary = f"Suggested priority: P{priority} ({reason})"
+                self.assertIn(summary, card["text"])
+                self.assertIn(f"{summary}\nReply P1/P2/P3 to accept or change it.", [
+                    b["text"]["text"] for b in card["blocks"] if b["type"] == "section"
+                ])
+                buttons = next(b["elements"] for b in card["blocks"] if b["type"] == "actions")
+                self.assertEqual([json.loads(b["value"]) for b in buttons], [
+                    {"ref": "#16", "priority": choice} for choice in (1, 2, 3)
+                ])
+                self.assertEqual(buttons[priority - 1]["text"]["text"], f"Accept P{priority}")
+
+    def test_explicit_priority_overrides_urgency_cues_without_confirmation(self):
+        with patch.object(task, "registry", return_value={}), \
+                patch.object(task, "full", return_value="TimurBerdiev/brain-core"), \
+                patch.object(task, "me", return_value="timurberdiev"):
+            for message, override in (("P2: Fix login today", None), ("Fix login today [P2]", None), ("Fix login today", 2)):
+                with self.subTest(message=message, override=override):
+                    out = sb.create_task_from_slack(message, priority=override, dry_run=True)
+                    self.assertEqual(out["payload"]["labels"], ["ready", "p2"])
+                    self.assertNotIn("Suggested priority", out["live_card"]["message"]["text"])
 
     def test_create_deduplicates_slack_thread_across_task_repos(self):
         existing_in_app = make_issue(
@@ -183,6 +227,55 @@ class CreateTaskTests(unittest.TestCase):
                 patch.object(task, "me", return_value="timurberdiev"):
             found = sb.find_issue_by_thread("C1", "999.111", api=fake_api)
         self.assertIsNone(found)
+
+
+class SetPriorityTests(unittest.TestCase):
+    def test_changes_priority_by_ref_preserving_labels_card_and_claim(self):
+        body = sb.build_task_body(channel="C1", thread_ts="100.200", card_ts="100.300")
+        issue = make_issue(labels=("ready", "p1", "p2", "ws:boss", "agent:dev"), body=body)
+        updated = make_issue(labels=("ready", "p3", "ws:boss", "agent:dev"), body=body)
+
+        def fake_api(path, method="GET", data=None, **kwargs):
+            if path.startswith("issues/12/comments?"):
+                return []
+            if path.startswith("labels?"):
+                return []
+            self.assertEqual((method, path), ("POST", "labels"))
+            self.assertEqual(data["name"], "p3")
+            return data
+
+        with patch.object(task, "me", return_value="timurberdiev"), \
+                patch.object(task, "iapi", side_effect=[issue, updated]) as iapi:
+            out = sb.set_task_priority(3, task_ref="#12", iapi=iapi, api=fake_api,
+                                       claims=lambda: {12: ("sha", "claim", "agent-1", 0)})
+        iapi.assert_called_with(12, "", "PATCH", {"labels": ["agent:dev", "p3", "ready", "ws:boss"]})
+        self.assertTrue(out["changed"])
+        self.assertEqual(out["priority"], 3)
+        self.assertEqual((out["live_card"]["action"], out["live_card"]["ts"]), ("update", "100.300"))
+        self.assertIn("In progress · #12 (P3)", out["live_card"]["message"]["text"])
+        self.assertEqual(out["thread_reply"]["thread_ts"], "100.200")
+        self.assertIn("Changed priority from P1 to P3.", json.dumps(out["thread_reply"]["message"]))
+
+    def test_accepts_suggestion_by_thread_without_relabeling_or_milestone(self):
+        body = sb.build_task_body(channel="C1", thread_ts="100.200", card_ts="100.300")
+        issue = make_issue(labels=("input-needed", "p2"), body=body)
+        card = f"{task.CARD}\n### Ship it?"
+
+        def fake_api(path, method="GET", **kwargs):
+            self.assertEqual(method, "GET")
+            if path.startswith("issues?"):
+                return [issue]
+            self.assertTrue(path.startswith("issues/12/comments?"))
+            return [{"body": card}]
+
+        with patch.object(task, "me", return_value="timurberdiev"), \
+                patch.object(task, "registry", return_value={}):
+            out = sb.set_task_priority(2, channel="C1", thread_ts="100.200", api=fake_api, claims=dict)
+        self.assertFalse(out["changed"])
+        self.assertIsNone(out["thread_reply"])
+        self.assertEqual(out["live_card"]["action"], "update")
+        self.assertIn("Ship it?", json.dumps(out["live_card"]["message"]))
+        self.assertNotIn("Suggested priority", out["live_card"]["message"]["text"])
 
 
 class DecisionCardTests(unittest.TestCase):

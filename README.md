@@ -37,9 +37,21 @@ A personal Brain (command center) for working with coding agents (Claude Code, C
 - **Repo registry** (`repos.yaml` + `scripts/sync-repos.sh`): every repo with its working branch and `pr_policy`.
 - **Skills**: `autopilot` (do the next task end to end, unattended) and `help-human` (turn a fuzzy idea into a plan, one question at a time).
 - **Boss, the phone app** ([boss/](boss/README.md)): an Android app and widget for the same queue. Answer decision cards with one tap, move tasks, watch agent runs and activity. It talks to GitHub with your own token; no server. Install the APK from [Releases](https://github.com/rawmahn/brain-core/releases/latest).
-- **Slack interface** (`scripts/slack-bridge.sh`): use a Slack channel (e.g. `#brain`) as a daily interface while keeping GitHub Issues as the source of truth—create prioritized tasks from messages, keep one live Block Kit task card updated in place while appending only meaningful milestones (`claimed`, `blocked`, `decision_answered`, `completed`, `dropped`) in its thread, render native decision cards (question, recommendation, evidence, Yes/No/Ask), write answers back to GitHub so agents resume, sync pending Boss decision cards into the channel's Slack Canvas to-do checklist and work tracker, and push open decisions one-way into Slack's native Later / To-dos tab via `sync-reminders` (`SLACK_USER_TOKEN`; deduplicated with a marker on the GitHub issue, checked off manually in Slack); `task.sh set|release ... input-needed --card` runs it automatically for the new card whenever `SLACK_USER_TOKEN` is set.
+- **Slack interface** (`scripts/slack-bridge.sh`): use a Slack channel (e.g. `#brain`) as a daily interface while keeping GitHub Issues as the source of truth—[create prioritized tasks from messages](#slack-task-intake), keep one live Block Kit task card updated in place while appending only meaningful milestones (`claimed`, `blocked`, `decision_answered`, `priority_changed`, `completed`, `dropped`) in its thread, render native decision cards (question, recommendation, evidence, Yes/No/Ask), write answers back to GitHub so agents resume, sync pending Boss decision cards into the channel's Slack Canvas to-do checklist and work tracker, and push open decisions one-way into Slack's native Later / To-dos tab via `sync-reminders` (`SLACK_USER_TOKEN`; deduplicated with a marker on the GitHub issue, checked off manually in Slack); `task.sh set|release ... input-needed --card` runs it automatically for the new card whenever `SLACK_USER_TOKEN` is set.
 
 Your Brain mounts this repo at `core/` as a [git subtree](https://github.com/git/git/blob/master/contrib/subtree/git-subtree.adoc), so every clone, cloud session and CI job has it with no extra step. Your own notes and rules stay in your Brain; `core/` stays shared.
+
+## Slack task intake
+
+```sh
+scripts/slack-bridge.sh create --text "Fix login today" --channel CHANNEL_ID --thread-ts MESSAGE_TS
+scripts/slack-bridge.sh set-priority '#123' --priority 2
+scripts/slack-bridge.sh set-priority --channel CHANNEL_ID --thread-ts MESSAGE_TS --priority 3
+```
+
+An explicit priority (for example, `P1: Fix login` or `--priority 1`) keeps the existing behavior. Otherwise, `create` suggests and applies P1 for urgency cues (`urgent`, `asap`, `today`, `blocker`), P3 for deferral cues (`someday`, `maybe`, `later`, `idea`), or P2 if neither is found; urgency wins if both match.
+
+The Slack caller posts `live_card.message` from `create` and records its timestamp with `link-card`. For suggested priorities, the card shows the reason, an accept button and two alternatives, and instructions to reply `P1`, `P2`, or `P3`. Route `brain_priority_1` through `brain_priority_3` button actions (JSON `value` with `ref` and numeric `priority`) or those thread replies from the task owner to `set-priority`. Apply the returned `live_card` to clear the confirmation controls. A change updates the GitHub priority label and returns a `priority_changed` milestone in `thread_reply`; accepting the existing priority returns no milestone.
 
 ## Start a workspace
 
