@@ -14,5 +14,5 @@
 #   scripts/slack-bridge.sh resolve-thread --channel C... --thread-ts 123.456
 #   scripts/slack-bridge.sh render-tracker [--owner Timur]
 #   scripts/slack-bridge.sh render-decisions-todo [--owner Timur] [--format markdown|json]
-#   scripts/slack-bridge.sh sync-reminders [--user U...] [--due-in 86400] [--dry-run]
+#   scripts/slack-bridge.sh sync-reminders [--due-in 86400] [--dry-run]
 exec python3 "$( dirname "${BASH_SOURCE[0]}" )/slack_bridge.py" "$@"

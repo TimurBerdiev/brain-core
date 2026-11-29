@@ -1091,7 +1091,6 @@ def sync_decision_reminders(
     all_issues,
     *,
     token=None,
-    user=None,
     due_in=86400,
     now=None,
     dry_run=False,
@@ -1143,8 +1142,6 @@ def sync_decision_reminders(
         else:
             text = format_decision_reminder_text(t)
             payload = {"text": text, "time": due_ts}
-            if user:
-                payload["user"] = user
             reminder_id = None
             if not dry_run:
                 res = slack_api("reminders.add", payload=payload, token=token)
@@ -1240,7 +1237,6 @@ def main():
     dt.add_argument("--format", choices=["markdown", "json"], default="markdown")
 
     sr = sub.add_parser("sync-reminders", help="Sync open Boss decision cards into Slack's native Later / To-dos tab via Reminders API")
-    sr.add_argument("--user", help="Optional Slack user ID (defaults to the SLACK_USER_TOKEN owner)")
     sr.add_argument("--due-in", type=int, default=86400, help="Seconds from now for newly created reminders (default: 86400)")
     sr.add_argument("--dry-run", action="store_true", help="Preview reminders to create/complete without mutating Slack")
 
@@ -1326,7 +1322,6 @@ def main():
     elif a.cmd == "sync-reminders":
         out = sync_decision_reminders(
             task.issues(),
-            user=a.user,
             due_in=a.due_in,
             dry_run=a.dry_run,
             api=task.api,

@@ -675,7 +675,6 @@ class SlackRemindersSyncTests(unittest.TestCase):
             res = sb.sync_decision_reminders(
                 xs,
                 token="xoxp-test",
-                user="U0CMTD3TRL4",
                 due_in=3600,
                 now=1800000000,
                 comments_by_key=comments_by_key,
@@ -697,7 +696,7 @@ class SlackRemindersSyncTests(unittest.TestCase):
         self.assertNotIn("RmALREADY", completed_ids)
         add_calls = [p for m, p in calls if m == "reminders.add"]
         self.assertEqual(len(add_calls), 1)
-        self.assertEqual(add_calls[0]["user"], "U0CMTD3TRL4")
+        self.assertNotIn("user", add_calls[0])
 
     def test_sync_dry_run_makes_no_mutating_calls(self):
         xs = [make_issue(40, "Check dry run", ("input-needed", "p1"))]
