@@ -996,6 +996,43 @@ class SlackRemindersSyncTests(unittest.TestCase):
         self.assertIn("Edited during Slack call", issues_store[75]["body"])
         self.assertIn("user=U111 id=Rm75", issues_store[75]["body"])
 
+    def test_sync_dry_run_does_not_skip_decision_synced_only_by_teammate(self):
+        base = make_issue(80, "Shared dry run", ("input-needed", "p1"))
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            todo = sb.collect_decision_todos([base], comments_by_key={80: []})[0]
+            expected_hash = sb.decision_reminder_hash(todo)
+        teammate_synced = dict(base)
+        teammate_synced["body"] = sb.upsert_slack_reminder_marker(base["body"], "UALICE", "RmALICE", expected_hash)
+        slack_calls = []
+
+        def fake_slack_api(method, *, payload=None, token=None):
+            slack_calls.append(method)
+            if method == "auth.test":
+                return {"ok": True, "user_id": "UBOB"}
+            raise AssertionError(f"dry_run must not mutate Slack: {method}")
+
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            res_with_tok = sb.sync_decision_reminders(
+                [teammate_synced],
+                token="xoxp-bob",
+                dry_run=True,
+                comments_by_key={80: []},
+                slack_api=fake_slack_api,
+            )
+            with patch.dict("os.environ", {}, clear=True):
+                res_offline = sb.sync_decision_reminders(
+                    [teammate_synced],
+                    dry_run=True,
+                    comments_by_key={80: []},
+                    slack_api=fake_slack_api,
+                )
+
+        self.assertEqual(slack_calls, ["auth.test"])
+        self.assertEqual(len(res_with_tok["created"]), 1)
+        self.assertEqual(res_with_tok["skipped"], [])
+        self.assertEqual(len(res_offline["created"]), 1)
+        self.assertEqual(res_offline["skipped"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

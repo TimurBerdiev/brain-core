@@ -1185,21 +1185,18 @@ def sync_decision_reminders(
     todos = collect_decision_todos(all_issues, comments_by_key=comments_by_key, api=api)
 
     resolved_user_id = user_id
-    if todos and not dry_run and not resolved_user_id:
+    has_token = bool((token if token is not None else os.environ.get("SLACK_USER_TOKEN", "")).strip())
+    if todos and not resolved_user_id and (not dry_run or has_token):
         auth = slack_api("auth.test", token=token)
         resolved_user_id = (auth.get("user_id") or "").strip()
         if not resolved_user_id:
             raise SystemExit("Slack API auth.test did not return a user_id for SLACK_USER_TOKEN.")
 
     def _match_existing(body, text_hash):
-        reminders_map = extract_slack_reminders(body)
-        if resolved_user_id:
-            entry = reminders_map.get(resolved_user_id)
-            return entry if (entry and entry[1] == text_hash) else None
-        for entry in reminders_map.values():
-            if entry[1] == text_hash:
-                return entry
-        return None
+        if not resolved_user_id:
+            return None
+        entry = extract_slack_reminders(body).get(resolved_user_id)
+        return entry if (entry and entry[1] == text_hash) else None
 
     base_now = time.time() if now is None else now
     due_ts = int(base_now + due_in)
