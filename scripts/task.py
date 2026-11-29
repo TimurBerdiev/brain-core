@@ -453,17 +453,25 @@ def set_status(issue, st, waiting_on=None, check_after=None, keep_body=False):
         body = re.sub(r"(?m)^(Waiting on|Check after):.*\n?", "", old).lstrip("\n")
         if waiting_on:
             body = f"Waiting on: {waiting_on}\n" + (f"Check after: {check_after}\n" if check_after else "") + "\n" + body
-    names = labels(issue) - set(OPEN) - set(LEGACY)
-    patch = {}
+    k = key(issue)
+    current = labels(issue) & (set(OPEN) | set(LEGACY))
+    patch = {"body": body} if body != old else {}
+    target = set()
     if st in ("done", "dropped"):
         if issue["state"] == "open":
             patch.update(state="closed", state_reason="completed" if st == "done" else "not_planned")
     else:
-        names.add(status_label(issue.get("_repo"), st))
+        target.add(status_label(issue.get("_repo"), st))
         if issue["state"] == "closed":
             patch["state"] = "open"
-    if body != old or names != labels(issue) or patch:
-        iapi(key(issue), "", "PATCH", {"body": body, "labels": sorted(names), **patch})
+    if patch.get("state") == "closed":
+        iapi(k, "", "PATCH", patch)
+    if target - current:
+        iapi(k, "/labels", "POST", {"labels": sorted(target - current)})
+    for name in sorted(current - target):
+        iapi(k, f"/labels/{name}", "DELETE")
+    if patch and patch.get("state") != "closed":
+        iapi(k, "", "PATCH", patch)
 
 
 def read_card(path):

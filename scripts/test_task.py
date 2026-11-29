@@ -7,7 +7,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import task
 
@@ -169,15 +169,24 @@ class InputNeededTests(unittest.TestCase):
         api, calls = self.patch_call(["in-review", "ready"])
         with api:
             task.set_status(issue(5, "ready", "p1"), "input-needed", "Which option?")
-        self.assertEqual(calls[-1][2]["labels"], ["in-review", "p1"])
+        self.assertEqual(calls[1:], [
+            ("issues/5/labels", "POST", {"labels": ["in-review"]}),
+            ("issues/5/labels/ready", "DELETE", None),
+            ("issues/5", "PATCH", {"body": "Waiting on: Which option?\n\n"}),
+        ])
 
     def test_renamed_repo_gets_input_needed_and_loses_the_old_label(self):
         api, calls = self.patch_call(["input-needed", "ready"])
         with api:
             task.set_status(issue(5, "in-review"), "input-needed", "Which option?")
             task.set_status(issue(6, "in-review", "p1"), "ready")
-        self.assertEqual(calls[1][2]["labels"], ["input-needed"])
-        self.assertEqual(calls[2][2]["labels"], ["p1", "ready"])
+        self.assertEqual(calls[1:], [
+            ("issues/5/labels", "POST", {"labels": ["input-needed"]}),
+            ("issues/5/labels/in-review", "DELETE", None),
+            ("issues/5", "PATCH", {"body": "Waiting on: Which option?\n\n"}),
+            ("issues/6/labels", "POST", {"labels": ["ready"]}),
+            ("issues/6/labels/in-review", "DELETE", None),
+        ])
 
     def test_setup_renames_only_when_asked(self):
         api, calls = self.patch_call(["in-review", "ready"])
@@ -189,6 +198,45 @@ class InputNeededTests(unittest.TestCase):
         with api, patch.object(task, "repo", return_value="acme/workspace"), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             task.cmd_setup(types.SimpleNamespace(repo=None, rename_in_review=True))
         self.assertIn(("labels/in-review", "PATCH"), [c[:2] for c in calls])
+
+class StatusLabelTests(unittest.TestCase):
+    def test_stale_status_write_does_not_restore_a_confirmed_priority_suggestion(self):
+        stale = issue(5, "ready", "p1", "slack:priority-pending")
+        live_labels = {"ready", "p3", "ws:boss"}
+        patches = []
+
+        def iapi(k, sub="", method="GET", data=None):
+            self.assertEqual(k, 5)
+            if sub == "/labels" and method == "POST":
+                live_labels.update(data["labels"])
+            elif sub.startswith("/labels/") and method == "DELETE":
+                live_labels.remove(sub.removeprefix("/labels/"))
+            elif not sub and method == "PATCH":
+                patches.append(data)
+                if "labels" in data:
+                    live_labels.clear()
+                    live_labels.update(data["labels"])
+            else:
+                self.fail(f"Unexpected issue request: {method} {sub}")
+
+        with patch.object(task, "iapi", side_effect=iapi):
+            task.set_status(stale, "on-hold", "Wait for review", "2027-01-01")
+        self.assertEqual(live_labels, {"on-hold", "p3", "ws:boss"})
+        self.assertEqual(patches, [{"body": "Waiting on: Wait for review\nCheck after: 2027-01-01\n\n"}])
+
+    def test_sets_state_separately_when_closing_and_reopening(self):
+        with patch.object(task, "iapi") as iapi:
+            active = issue(5, "on-hold", "p2")
+            active["body"] = "Waiting on: Wait for review\n\n## Goal\nTest"
+            task.set_status(active, "dropped")
+            task.set_status({**issue(5, "p2"), "state": "closed"}, "backlog")
+        self.assertEqual(iapi.call_args_list, [
+            call(5, "", "PATCH", {"state": "closed", "state_reason": "not_planned", "body": "## Goal\nTest"}),
+            call(5, "/labels/on-hold", "DELETE"),
+            call(5, "/labels", "POST", {"labels": ["backlog"]}),
+            call(5, "", "PATCH", {"state": "open"}),
+        ])
+
 
 class GitRaceTests(unittest.TestCase):
     def test_two_takeovers_of_same_tip_have_only_one_winner(self):
