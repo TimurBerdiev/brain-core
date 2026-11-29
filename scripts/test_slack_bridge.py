@@ -642,104 +642,183 @@ class DecisionTodoListTests(unittest.TestCase):
 
 
 class SlackRemindersSyncTests(unittest.TestCase):
-    def test_sync_creates_keeps_completes_and_ignores_personal_reminders(self):
-        xs = [
-            make_issue(31, "Approve release", ("input-needed", "p1"), assignees=("timurberdiev",)),
-            make_issue(32, "Already synced", ("input-needed", "p2"), assignees=("timurberdiev",)),
-            make_issue(33, "Now ready", ("ready", "p1"), assignees=("timurberdiev",)),
-        ]
+    def test_sync_creates_once_writes_marker_and_skips_on_repeat(self):
+        issue31 = make_issue(
+            31,
+            "Approve release",
+            ("input-needed", "p1"),
+            body="<!-- slack-thread: channel=C1 ts=111.222 -->\n## Goal\n\nShip v2",
+            assignees=("timurberdiev",),
+        )
+        issue33 = make_issue(33, "Now ready", ("ready", "p1"), assignees=("timurberdiev",))
+        issues_store = {31: dict(issue31), 33: dict(issue33)}
         comments_by_key = {
             31: [{"body": "<!-- card -->\n### Ship v2 today?\nRecommend: Yes\n"}],
-            32: [{"body": "<!-- card -->\n### Use canary rollout?\nOptions: Canary | Full\n"}],
         }
-        existing_reminders = [
-            {
-                "id": "RmKEEP",
-                "text": "[Brain Core TimurBerdiev/brain-core#32] [P2] Use canary rollout? — Owner: @timurberdiev — Choices: Canary/Full/Ask — <https://github.com/TimurBerdiev/brain-core/issues/32>",
-                "complete_ts": 0,
-            },
-            {
-                "id": "RmDUP",
-                "text": "[Brain Core TimurBerdiev/brain-core#32] [P2] Use canary rollout? (dup)",
-                "complete_ts": 0,
-            },
-            {"id": "RmDONE", "text": "[Brain Core TimurBerdiev/brain-core#33] [P1] Old decision?", "complete_ts": 0},
-            {"id": "RmALREADY", "text": "[Brain Core TimurBerdiev/brain-core#34] [P1] Already completed", "complete_ts": 1700000000},
-            {"id": "RmOTHER_WS_SAME_NUM", "text": "[Brain Core OtherOrg/other-brain#31] [P1] Different workspace", "complete_ts": 0},
-            {"id": "RmOTHER_WS_EXTRA", "text": "[Brain Core OtherOrg/other-brain#99] [P2] Other workspace task", "complete_ts": 0},
-            {"id": "RmPERSONAL", "text": "Buy milk", "complete_ts": 0},
-        ]
-        calls = []
+        slack_calls = []
+        gh_patches = []
+
+        def fake_iapi(k, path="", method="GET", body=None):
+            if method == "GET":
+                return dict(issues_store[k])
+            if method == "PATCH":
+                gh_patches.append((k, body["body"]))
+                issues_store[k]["body"] = body["body"]
+                return dict(issues_store[k])
+            raise AssertionError((k, path, method))
 
         def fake_slack_api(method, *, payload=None, token=None):
-            calls.append((method, payload))
-            if method == "reminders.list":
-                return {"ok": True, "reminders": existing_reminders}
+            slack_calls.append((method, payload))
             if method == "reminders.add":
                 return {"ok": True, "reminder": {"id": "RmNEW31", "text": payload["text"]}}
-            if method == "reminders.complete":
-                return {"ok": True}
-            raise AssertionError(method)
+            raise AssertionError(f"unexpected Slack call: {method}")
 
-        with (
-            patch.object(task, "full", return_value="TimurBerdiev/brain-core"),
-            patch.object(task, "task_repos", return_value=[None]),
-        ):
-            res = sb.sync_decision_reminders(
-                xs,
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            res1 = sb.sync_decision_reminders(
+                [issues_store[31], issues_store[33]],
                 token="xoxp-test",
                 due_in=3600,
                 now=1800000000,
                 comments_by_key=comments_by_key,
+                iapi=fake_iapi,
                 slack_api=fake_slack_api,
             )
 
-        self.assertEqual(res["open_decisions"], 2)
-        self.assertEqual([c["ref"] for c in res["created"]], ["TimurBerdiev/brain-core#31"])
-        self.assertEqual(res["created"][0]["id"], "RmNEW31")
-        self.assertEqual(res["created"][0]["time"], 1800003600)
-        self.assertIn("[Brain Core TimurBerdiev/brain-core#31] [P1] Ship v2 today?", res["created"][0]["text"])
-        self.assertIn("Recommend: Yes", res["created"][0]["text"])
-        self.assertIn("Choices: Yes/No/Ask", res["created"][0]["text"])
-        self.assertIn("https://github.com/TimurBerdiev/brain-core/issues/31", res["created"][0]["text"])
-        self.assertEqual([k["id"] for k in res["kept"]], ["RmKEEP"])
-        completed_ids = {c["id"] for c in res["completed"]}
-        self.assertEqual(completed_ids, {"RmDONE", "RmDUP"})
-        self.assertNotIn("RmPERSONAL", completed_ids)
-        self.assertNotIn("RmALREADY", completed_ids)
-        self.assertNotIn("RmOTHER_WS_SAME_NUM", completed_ids)
-        self.assertNotIn("RmOTHER_WS_EXTRA", completed_ids)
-        add_calls = [p for m, p in calls if m == "reminders.add"]
-        self.assertEqual(len(add_calls), 1)
-        self.assertNotIn("user", add_calls[0])
+        self.assertEqual(res1["mode"], "one-way")
+        self.assertTrue(res1["manual_completion_required"])
+        self.assertNotIn("completed", res1)
+        self.assertEqual(res1["open_decisions"], 1)
+        self.assertEqual([c["ref"] for c in res1["created"]], ["TimurBerdiev/brain-core#31"])
+        self.assertEqual(res1["created"][0]["id"], "RmNEW31")
+        self.assertEqual(res1["created"][0]["time"], 1800003600)
+        self.assertIn("[Brain Core TimurBerdiev/brain-core#31] [P1] Ship v2 today?", res1["created"][0]["text"])
+        self.assertIn("Recommend: Yes", res1["created"][0]["text"])
+        self.assertIn("Choices: Yes/No/Ask", res1["created"][0]["text"])
+        self.assertIn("https://github.com/TimurBerdiev/brain-core/issues/31", res1["created"][0]["text"])
+        self.assertEqual(res1["skipped"], [])
+        self.assertEqual([m for m, _ in slack_calls], ["reminders.add"])
+        self.assertNotIn("user", slack_calls[0][1])
+        self.assertEqual(len(gh_patches), 1)
+        self.assertIn("<!-- slack-thread: channel=C1 ts=111.222 -->", issues_store[31]["body"])
+        self.assertIn(f"<!-- slack-reminder: id=RmNEW31 hash={res1['created'][0]['hash']} -->", issues_store[31]["body"])
+        self.assertIn("## Goal\n\nShip v2", issues_store[31]["body"])
+
+        # Second sync with updated issue body: zero Slack calls, zero GitHub writes
+        slack_calls.clear()
+        gh_patches.clear()
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            res2 = sb.sync_decision_reminders(
+                [issues_store[31], issues_store[33]],
+                token="xoxp-test",
+                due_in=3600,
+                now=1800000100,
+                comments_by_key=comments_by_key,
+                iapi=fake_iapi,
+                slack_api=fake_slack_api,
+            )
+
+        self.assertEqual(res2["created"], [])
+        self.assertEqual([s["id"] for s in res2["skipped"]], ["RmNEW31"])
+        self.assertEqual(slack_calls, [])
+        self.assertEqual(gh_patches, [])
+
+    def test_sync_rechecks_latest_issue_body_before_creating(self):
+        stale_issue = make_issue(35, "Concurrent sync", ("input-needed", "p1"))
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            todo = sb.collect_decision_todos([stale_issue], comments_by_key={35: []})[0]
+            expected_hash = sb.reminder_text_hash(sb.format_decision_reminder_text(todo))
+        latest_issue = dict(stale_issue)
+        latest_issue["body"] = sb.upsert_slack_reminder_marker(stale_issue["body"], "RmEXISTING", expected_hash)
+
+        slack_calls = []
+
+        def fake_iapi(k, path="", method="GET", body=None):
+            if method == "GET":
+                return dict(latest_issue)
+            raise AssertionError("should not PATCH when latest body already has marker")
+
+        def fake_slack_api(method, *, payload=None, token=None):
+            slack_calls.append(method)
+            raise AssertionError("should not call Slack when latest body already has marker")
+
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            res = sb.sync_decision_reminders(
+                [stale_issue],
+                token="xoxp-test",
+                comments_by_key={35: []},
+                iapi=fake_iapi,
+                slack_api=fake_slack_api,
+            )
+
+        self.assertEqual(res["created"], [])
+        self.assertEqual([s["id"] for s in res["skipped"]], ["RmEXISTING"])
+        self.assertEqual(slack_calls, [])
+
+    def test_sync_creates_new_reminder_when_followup_decision_changes_and_replaces_marker(self):
+        old_body = "<!-- slack-reminder: id=RmOLD50 hash=000000000000 -->\n\n## Goal\n\nMigrate billing"
+        issue50 = make_issue(50, "Billing migration", ("input-needed", "p1"), body=old_body, assignees=("timurberdiev",))
+        issues_store = {50: dict(issue50)}
+        comments_by_key = {
+            50: [{"body": "<!-- card -->\n### Enable Stripe live mode now?\nOptions: Now | Later\nRecommend: Later\n"}],
+        }
+        slack_calls = []
+
+        def fake_iapi(k, path="", method="GET", body=None):
+            if method == "GET":
+                return dict(issues_store[k])
+            if method == "PATCH":
+                issues_store[k]["body"] = body["body"]
+                return dict(issues_store[k])
+            raise AssertionError((k, path, method))
+
+        def fake_slack_api(method, *, payload=None, token=None):
+            slack_calls.append(method)
+            if method == "reminders.add":
+                return {"ok": True, "reminder": {"id": "RmFRESH50", "text": payload["text"]}}
+            raise AssertionError(method)
+
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
+            res = sb.sync_decision_reminders(
+                [issues_store[50]],
+                token="xoxp-test",
+                comments_by_key=comments_by_key,
+                iapi=fake_iapi,
+                slack_api=fake_slack_api,
+            )
+
+        self.assertEqual(slack_calls, ["reminders.add"])
+        self.assertEqual([c["id"] for c in res["created"]], ["RmFRESH50"])
+        self.assertIn("Enable Stripe live mode now?", res["created"][0]["text"])
+        self.assertIn("Choices: Now/Later/Ask", res["created"][0]["text"])
+        self.assertEqual(issues_store[50]["body"].count("<!-- slack-reminder:"), 1)
+        self.assertIn("id=RmFRESH50", issues_store[50]["body"])
+        self.assertNotIn("RmOLD50", issues_store[50]["body"])
 
     def test_sync_dry_run_makes_no_mutating_calls(self):
         xs = [make_issue(40, "Check dry run", ("input-needed", "p1"))]
-        calls = []
 
-        def fake_slack_api(method, *, payload=None, token=None):
-            calls.append(method)
-            if method == "reminders.list":
-                return {"ok": True, "reminders": [{"id": "RmOLD", "text": "[Brain Core TimurBerdiev/brain-core#99] Old", "complete_ts": 0}]}
-            raise AssertionError(f"unexpected mutating call: {method}")
+        def fail_iapi(*args, **kwargs):
+            raise AssertionError("dry_run must not call GitHub iapi")
 
-        with (
-            patch.object(task, "full", return_value="TimurBerdiev/brain-core"),
-            patch.object(task, "task_repos", return_value=[None]),
-        ):
+        def fail_slack(*args, **kwargs):
+            raise AssertionError("dry_run must not call Slack API")
+
+        with patch.object(task, "full", return_value="TimurBerdiev/brain-core"):
             res = sb.sync_decision_reminders(
                 xs,
-                token="xoxp-test",
                 dry_run=True,
                 comments_by_key={40: []},
-                slack_api=fake_slack_api,
+                iapi=fail_iapi,
+                slack_api=fail_slack,
             )
 
         self.assertTrue(res["dry_run"])
-        self.assertEqual(calls, ["reminders.list"])
+        self.assertEqual(res["mode"], "one-way")
+        self.assertTrue(res["manual_completion_required"])
         self.assertEqual(len(res["created"]), 1)
+        self.assertIsNone(res["created"][0]["id"])
         self.assertNotIn("Choices:", res["created"][0]["text"])
-        self.assertEqual([c["id"] for c in res["completed"]], ["RmOLD"])
+        self.assertEqual(res["skipped"], [])
 
     def test_resolve_slack_user_token_validation(self):
         with patch.dict("os.environ", {}, clear=True):
@@ -749,76 +828,39 @@ class SlackRemindersSyncTests(unittest.TestCase):
             sb.resolve_slack_user_token("xoxb-123")
         self.assertEqual(sb.resolve_slack_user_token("  xoxp-valid  "), "xoxp-valid")
 
-    def test_sync_replaces_stale_reminder_when_decision_card_changes(self):
-        xs = [make_issue(50, "Billing migration", ("input-needed", "p1"), assignees=("timurberdiev",))]
-        comments_by_key = {
-            50: [{"body": "<!-- card -->\n### Enable Stripe live mode now?\nOptions: Now | Later\nRecommend: Later\n"}],
-        }
-        existing_reminders = [
-            {
-                "id": "RmSTALE50",
-                "text": "[Brain Core TimurBerdiev/brain-core#50] [P1] Ship to staging first? — Owner: @timurberdiev — Choices: Yes/No/Ask — https://github.com/TimurBerdiev/brain-core/issues/50",
-                "complete_ts": 0,
-            },
-        ]
-        calls = []
+    def test_sync_handles_secondary_repo_issue_keys(self):
+        sec = make_issue(60, "Cross-repo decision", ("input-needed", "p1"))
+        sec["_repo"] = "OtherOrg/other-repo"
+        sec["html_url"] = "https://github.com/OtherOrg/other-repo/issues/60"
+        sec_key = task.key(sec)
+        issues_store = {sec_key: dict(sec)}
+        patched_keys = []
+
+        def fake_iapi(k, path="", method="GET", body=None):
+            if method == "GET":
+                return dict(issues_store[k])
+            if method == "PATCH":
+                patched_keys.append(k)
+                issues_store[k]["body"] = body["body"]
+                return dict(issues_store[k])
+            raise AssertionError((k, path, method))
 
         def fake_slack_api(method, *, payload=None, token=None):
-            calls.append((method, payload))
-            if method == "reminders.list":
-                return {"ok": True, "reminders": existing_reminders}
-            if method == "reminders.complete":
-                return {"ok": True}
             if method == "reminders.add":
-                return {"ok": True, "reminder": {"id": "RmFRESH50", "text": payload["text"]}}
+                return {"ok": True, "reminder": {"id": "Rm60", "text": payload["text"]}}
             raise AssertionError(method)
 
-        with (
-            patch.object(task, "full", return_value="TimurBerdiev/brain-core"),
-            patch.object(task, "task_repos", return_value=[None]),
-        ):
+        with patch.object(task, "full", side_effect=lambda r=None: r or "TimurBerdiev/brain-core"):
             res = sb.sync_decision_reminders(
-                xs,
+                [sec],
                 token="xoxp-test",
-                comments_by_key=comments_by_key,
+                comments_by_key={sec_key: []},
+                iapi=fake_iapi,
                 slack_api=fake_slack_api,
             )
 
-        self.assertEqual(res["kept"], [])
-        self.assertEqual([c["id"] for c in res["completed"]], ["RmSTALE50"])
-        self.assertTrue(res["completed"][0]["replaced"])
-        self.assertEqual([c["id"] for c in res["created"]], ["RmFRESH50"])
-        self.assertIn("Enable Stripe live mode now?", res["created"][0]["text"])
-        self.assertIn("Choices: Now/Later/Ask", res["created"][0]["text"])
-
-    def test_sync_completes_last_decision_when_repo_url_redirects(self):
-        redirected = make_issue(60, "Renamed repo task", ("input-needed", "p1"))
-        redirected["html_url"] = "https://github.com/TimurBerdiev/brain-core-renamed/issues/60"
-        reminders = []
-
-        def fake_slack_api(method, *, payload=None, token=None):
-            if method == "reminders.list":
-                return {"ok": True, "reminders": list(reminders)}
-            if method == "reminders.add":
-                r = {"id": "Rm60", "text": payload["text"], "complete_ts": 0}
-                reminders.append(r)
-                return {"ok": True, "reminder": r}
-            if method == "reminders.complete":
-                for r in reminders:
-                    if r["id"] == payload["reminder"]:
-                        r["complete_ts"] = 1800000001
-                return {"ok": True}
-            raise AssertionError(method)
-
-        with (
-            patch.object(task, "full", return_value="TimurBerdiev/brain-core"),
-            patch.object(task, "task_repos", return_value=[None]),
-        ):
-            res1 = sb.sync_decision_reminders([redirected], token="xoxp-test", comments_by_key={60: []}, slack_api=fake_slack_api)
-            self.assertEqual([c["ref"] for c in res1["created"]], ["TimurBerdiev/brain-core#60"])
-            # Now last decision is resolved (no open input-needed issues left)
-            res2 = sb.sync_decision_reminders([], token="xoxp-test", comments_by_key={}, slack_api=fake_slack_api)
-            self.assertEqual([c["id"] for c in res2["completed"]], ["Rm60"])
+        self.assertEqual([c["ref"] for c in res["created"]], ["OtherOrg/other-repo#60"])
+        self.assertEqual(patched_keys, [sec_key])
 
 
 if __name__ == "__main__":
