@@ -487,6 +487,7 @@ def cmd_upload(a):
     """Add files to branch `cards` of the task's repo under <n>/ (a new commit on top of the tip, retried on a race) and print their URLs."""
     import tempfile
     r, n = split(a.number)
+    a.files = [os.path.abspath(f) for f in a.files]  # git runs in ROOT, not the caller's directory
     local = f"{tracking(r)}/{CARDS}"
     for attempt in range(5):
         git("fetch", "--quiet", remote(r), f"+refs/heads/{CARDS}:{local}", check=False)
