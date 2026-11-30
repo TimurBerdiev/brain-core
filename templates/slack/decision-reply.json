@@ -1,0 +1,34 @@
+{
+  "text": "Decision needed · FAC-042 (P2): Who should see the review queue first? Waiting on Alex. A: Pilot group. B: All reviewers. Recommendation: A, because the queue has not been tested with real requests. Reply A, B or Ask: followed by a question. <https://tracker.example/tasks/FAC-042|Open FAC-042>",
+  "blocks": [
+    {
+      "type": "header",
+      "text": {"type": "plain_text", "text": "Decision needed · FAC-042 (P2)"}
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Who should see the review queue first?*\nTask: <https://tracker.example/tasks/FAC-042|Add a review queue> · Waiting on Alex",
+        "verbatim": true
+      }
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Recommendation:* A — Pilot group\n*Why:* The queue has not been tested with real requests.",
+        "verbatim": true
+      }
+    },
+    {"type": "divider"},
+    {
+      "type": "section",
+      "text": {"type": "mrkdwn", "text": "*Choices:* A — Pilot group · B — All reviewers\n*Reply in thread:* `A`, `B` or `Ask:` followed by a question.", "verbatim": true}
+    },
+    {
+      "type": "context",
+      "elements": [{"type": "mrkdwn", "text": "Decision pending · <https://tracker.example/tasks/FAC-042|Open FAC-042 in the tracker>", "verbatim": true}]
+    }
+  ]
+}

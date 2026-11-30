@@ -1,0 +1,17 @@
+{
+  "text": "Work started · FAC-042 (P2): Add a review queue. Owner: Alex. Builder will draft the queue for Thursday review. <https://tracker.example/tasks/FAC-042|Open FAC-042>",
+  "blocks": [
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Work started · FAC-042 (P2)*\n*<https://tracker.example/tasks/FAC-042|Add a review queue>* · Owner: Alex\nBuilder will draft the queue for Thursday review.",
+        "verbatim": true
+      }
+    },
+    {
+      "type": "context",
+      "elements": [{"type": "mrkdwn", "text": "Task milestone · <https://tracker.example/tasks/FAC-042|Open FAC-042 in the tracker>", "verbatim": true}]
+    }
+  ]
+}
