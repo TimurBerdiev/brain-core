@@ -5,7 +5,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -36,8 +35,6 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 
 // A small GitHub-flavoured markdown renderer: enough for issue bodies, logs and cards.
@@ -174,17 +171,13 @@ fun Markdown(text: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** An image that opens full screen on tap (samples on a card are meant to be looked at closely). */
+/** An image that opens a full-screen, zoomable viewer on tap (samples on a card are meant to be looked at closely). */
 @Composable
 fun Picture(url: String, alt: String) {
-    var zoom by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(false) }
     AsyncImage(
         model = url, contentDescription = alt, contentScale = ContentScale.FillWidth,
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { zoom = true },
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Open image") { open = true },
     )
-    if (zoom) Dialog(onDismissRequest = { zoom = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(color = Color.Black, modifier = Modifier.fillMaxSize().clickable { zoom = false }) {
-            AsyncImage(model = url, contentDescription = alt, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-        }
-    }
+    if (open) ImageViewer(url, alt) { open = false }
 }
