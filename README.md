@@ -43,6 +43,8 @@ Your Brain mounts this repo at `core/` as a [git subtree](https://github.com/git
 
 ## Slack task intake
 
+For another tracker or agent setup, use the [portable Slack formatting kit](templates/slack/README.md). It includes Block Kit payloads and copyable agent rules without the Brain Core bridge.
+
 ```sh
 scripts/slack-bridge.sh create --text "Fix login today" --channel CHANNEL_ID --thread-ts MESSAGE_TS
 scripts/slack-bridge.sh set-priority '#123' --priority 2

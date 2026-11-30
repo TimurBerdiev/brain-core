@@ -1,0 +1,26 @@
+{
+  "text": "In progress · FAC-042 (P2): Add a review queue. Owner: Alex. Agent: Builder. Latest update: The queue is ready; Alex will review it Thursday. <https://tracker.example/tasks/FAC-042|Open FAC-042>",
+  "blocks": [
+    {
+      "type": "header",
+      "text": {"type": "plain_text", "text": "In progress · FAC-042 (P2)"}
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*<https://tracker.example/tasks/FAC-042|FAC-042 Add a review queue>*\nStatus: `In progress` · Priority: `P2` · Owner: Alex · Agent: `Builder`",
+        "verbatim": true
+      }
+    },
+    {"type": "divider"},
+    {
+      "type": "section",
+      "text": {"type": "mrkdwn", "text": "*Latest update*\nThe queue is ready; Alex will review it Thursday.", "verbatim": true}
+    },
+    {
+      "type": "context",
+      "elements": [{"type": "mrkdwn", "text": "Live task card · <https://tracker.example/tasks/FAC-042|Open FAC-042 in the tracker>", "verbatim": true}]
+    }
+  ]
+}
