@@ -71,6 +71,8 @@ Android app and home-screen widget for your Brain's task queue: GitHub issues wi
 - **Task screen:** the decision card (question, recommendation, evidence with images and links, answer
   buttons from its `Options:` line, Yes / No without one), a comment box, then the issue body and the Log,
   folded.
+  - **Images** (on cards, in the body and the Log) open full screen on tap, whole at first: pinch or double-tap
+    to zoom, drag to pan. ×, Back, or a tap while not zoomed returns to the task.
   - **Send** posts `<!-- answer -->` with the question quoted and moves the issue to `ready`.
   - **Ask instead** posts `<!-- question -->`; the agent answers with a new card and sets `input-needed` again.
   - **Move to…** (menu) changes the status to ready, on-hold (with Waiting on / Check after), backlog, done,
