@@ -1,5 +1,7 @@
 # Brain Core
 
+![Brain Core in 10 seconds: agents work a shared queue, you answer a decision card on your phone, the agent ships](docs/demo.gif)
+
 **The public core for your personal AI Brain.** One private Git repo (your **Brain**, or command center) that remembers for you, knows all your projects, and runs your coding agents as a team that comes to you only when a decision is really yours.
 
 - **Completely free.** MIT-licensed. No subscription, no account, no server to host.
