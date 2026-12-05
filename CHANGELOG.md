@@ -25,6 +25,7 @@ The first versioned release: everything since the start (2026-11-12).
 - `autopilot`: take the next task, do it end to end, land, verify, release. Runs unattended from a scheduled task, cron or a dispatcher (assigned task mode).
 - `help-human`: turn a fuzzy idea into a goal and a plan.
 - `agent-usage`: how much of each agent subscription is left.
+- Sample skills to copy and adapt (`templates/skills/`): a nightly `release`, a daily `product-manager` run and a post-release `deep-test`.
 
 **Boss, the Android app** (`boss/`)
 - The queue on your phone: answer decision cards with one tap, move tasks, search, activity, a home-screen widget, zoomable card images.
