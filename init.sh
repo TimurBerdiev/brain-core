@@ -39,7 +39,8 @@ link() {  # link <path> <target relative to the path's folder>
 }
 
 # Scripts a workspace runs as scripts/<name> (task.py too: workspace scripts may import it).
-for f in task.sh task.py sync-repos.sh sync-gdrive.sh core.sh run-record.py collect-usage.py; do
+for f in task.sh task.py sync-repos.sh sync-gdrive.sh core.sh run-record.py collect-usage.py \
+    sprite-run.sh sprite-agent.py sprite-config.py orchestrator.sh lane-clone.sh; do
   link "scripts/$f" "../core/scripts/$f"
 done
 for d in "$CORE"/skills/*/; do

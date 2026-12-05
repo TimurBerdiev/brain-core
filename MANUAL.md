@@ -18,7 +18,7 @@ A Brain workspace has three jobs:
 | `core/` | This core (a `git subtree` of Brain Core). Shared by everyone who uses it; see **Core** below before editing it |
 | `workspace.yaml` | Owner name, GitHub account, where core comes from |
 | `repos.yaml` | Registry of every repo: remote, local path, account, working branch, `pr_policy`. **Read it before any git work.** |
-| `workers.yaml` | *(optional)* Execution engines for a dispatcher; its `workers:` keys are the allowed `worker:<engine>` pins, and its `filter:` line says which workstreams the developer agents pick from (see **Tasks**) |
+| `workers.yaml` | *(optional)* Execution engines for a dispatcher; its `workers:` keys are the allowed `worker:<engine>` pins, its `filter:` line says which workstreams the developer agents pick from (see **Tasks**), and for agents on Sprites `lanes:`, `jobs:` and `sprites:` (the scripts' headers say which keys) |
 | `repos/` | *(gitignored)* Clones, filled by `scripts/sync-repos.sh` |
 | `work/` | *(gitignored)* Worktrees for in-flight changes, named `<repo>--<branch>/` |
 | `workstreams/<area>/` | Long-lived areas of work: `README.md` (goal, status, links) + `notes.md` |
@@ -26,7 +26,7 @@ A Brain workspace has three jobs:
 | `career/` | Brag log, goals, CV |
 | `notes/` | `inbox.md` for quick capture, `YYYY/YYYY-MM-DD.md` daily logs |
 | `gdrive/` | *(gitignored, optional)* Local copy of a Google Drive folder, synced with `scripts/sync-gdrive.sh` (rclone). Binaries, scans and sensitive documents go here, never in git |
-| `scripts/` | Symlinks into `core/scripts/` (`task.sh`, `sync-repos.sh`, `sync-gdrive.sh`, `core.sh`, and for agent machines that feed the Boss app `run-record.py` (Runs) and `collect-usage.py` (Usage)) plus the workspace's own scripts |
+| `scripts/` | Symlinks into `core/scripts/` (`task.sh`, `sync-repos.sh`, `sync-gdrive.sh`, `core.sh`, for agent machines that feed the Boss app `run-record.py` (Runs) and `collect-usage.py` (Usage), and for running agents on Sprites `sprite-run.sh`, `sprite-agent.py`, `orchestrator.sh`, `lane-clone.sh` (settings: `sprite-config.py`)) plus the workspace's own scripts |
 | `.claude/skills/` | Symlinks into `core/skills/` (`autopilot`, `help-human`, `agent-usage`) plus the workspace's own skills |
 | `core/boss/` | The Boss Android app (source; install the APK from Brain Core's releases). It reads the task format below, so a change to one changes the other ([boss/README.md](boss/README.md)) |
 
