@@ -37,7 +37,7 @@ A personal Brain (command center) for working with coding agents (Claude Code, C
 - **A manual for agents** ([MANUAL.md](MANUAL.md)): how your Brain is laid out, standing rules, how changes land in each repo.
 - **A task queue on GitHub issues** (`scripts/task.sh`): statuses as labels, race-safe claims as commits on `claim/<n>` branches, decision cards when an agent needs your answer. One queue across your Brain repo and any repo marked `tasks: true`; in a repo shared with others (`tasks: assigned`) each person's agents take only the issues assigned to them.
 - **Repo registry** (`repos.yaml` + `scripts/sync-repos.sh`): every repo with its working branch and `pr_policy`.
-- **Skills**: `autopilot` (do the next task end to end, unattended), `help-human` (turn a fuzzy idea into a plan, one question at a time) and `agent-usage` (how much of each agent subscription is left). Plus [sample skills](templates/skills/README.md) to copy and adapt for a nightly `release`, a daily `product-manager` run and a post-release `deep-test`.
+- **Skills**: `autopilot` (do the next task end to end, unattended), `help-human` (turn a fuzzy idea into a plan, one question at a time) `agent-usage` (how much of each agent subscription is left), and for [agents on Sprites](SPRITES.md) `run-on-sprite` and `orchestrator`. Plus [sample skills](templates/skills/README.md) to copy and adapt for a nightly `release`, a daily `product-manager` run, a post-release `deep-test` and the orchestrator's `orchestrator-jobs`.
 - **Boss, the phone app** ([boss/](boss/README.md)): an Android app and widget for the same queue. Answer decision cards with one tap, move tasks, watch agent runs, activity and subscription usage. It talks to GitHub with your own token; no server. On the machine your agents run on, `scripts/run-record.py` publishes each run for its Runs tab and `scripts/collect-usage.py` the quota snapshot for its Usage tab. Install the APK from [Releases](https://github.com/rawmahn/brain-core/releases/latest).
 
 Your Brain mounts this repo at `core/` as a [git subtree](https://github.com/git/git/blob/master/contrib/subtree/git-subtree.adoc), so every clone, cloud session and CI job has it with no extra step. Your own notes and rules stay in your Brain; `core/` stays shared.
@@ -86,6 +86,8 @@ Your computer can be off, and multiple scheduled runs or interactive sessions wo
 - **Repo access:** connect any code repos from `repos.yaml` that the scheduled task should edit so the cloud environment can clone and push to them. If a repo or credential isn't reachable in a cloud session, `/autopilot` skips tasks that require it and moves to the next qualifying task.
 - **Branch cleanup:** releasing never deletes `claim/<n>` branches (some cloud sandboxes block deleting refs); run `scripts/task.sh prune` occasionally from a local machine to clean up closed claims.
 - **Local / VM option:** if a task needs local tools, private keys, or specific environments, you can run the exact same `/autopilot` prompt via `cron` / `launchd` (e.g. `claude -p "/autopilot"`) or on a dedicated VM.
+
+**Agents on Sprites (a team of agents, around the clock):** run one agent per [Sprite](https://sprites.dev) (a small persistent VM on Fly.io), kept awake while it works, with an hourly orchestrator that hands them tasks by quota, watches every run and repairs what breaks. Setup and cost: [SPRITES.md](SPRITES.md).
 
 ## Updating
 

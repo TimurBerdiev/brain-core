@@ -4,6 +4,12 @@ Brain Core uses [semantic versioning](https://semver.org) from v0.1.0 on: a mino
 
 Update a workspace with `scripts/core.sh pull` (or `git subtree pull --prefix=core https://github.com/rawmahn/brain-core.git main --squash`). The Boss app has its own builds (`boss-<n>` on [Releases](https://github.com/rawmahn/brain-core/releases)).
 
+## Unreleased
+
+**Agents on Sprites** ([SPRITES.md](SPRITES.md)): one agent per Sprite (Fly.io), kept awake while it works, and an hourly orchestrator that hands out tasks by quota.
+- Scripts: `sprite-run.sh` (detached runs with keep-awake, time limit, locks, run records), `sprite-agent.py` (own clones per run), `orchestrator.sh` (lease, log, lane look), `lane-clone.sh` (copy a Sprite's setup to a new lane), `sprite-config.py`; settings in `workers.yaml` (`lanes:`, `jobs:`, `sprites:`).
+- Skills: `run-on-sprite`, `orchestrator`; sample `templates/skills/orchestrator-jobs` for your own job kinds.
+
 ## v0.1.0 (2026-12-05)
 
 The first versioned release: everything since the start (2026-11-12).
