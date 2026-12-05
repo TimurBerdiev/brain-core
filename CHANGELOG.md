@@ -1,0 +1,32 @@
+# Changelog
+
+Brain Core uses [semantic versioning](https://semver.org) from v0.1.0 on: a minor version for new features or a changed task format, a patch for fixes. Until v1.0 a minor release may change the format; the notes say what to do.
+
+Update a workspace with `scripts/core.sh pull` (or `git subtree pull --prefix=core https://github.com/rawmahn/brain-core.git main --squash`). The Boss app has its own builds (`boss-<n>` on [Releases](https://github.com/rawmahn/brain-core/releases)).
+
+## v0.1.0 (2026-12-05)
+
+The first versioned release: everything since the start (2026-11-12).
+
+**Workspace and manual**
+- `MANUAL.md`: a personal Brain (command center) above all your repos: layout, standing rules, repo registry with `pr_policy`, recipes. Your own `CLAUDE.md` reads it first and wins where they disagree.
+- `init.sh` sets up a workspace (`CLAUDE.md`, `workspace.yaml`, `repos.yaml`, folders, links to scripts and skills); `SETUP.md` lets an agent do it with you, one question at a time.
+- Works with any agent that reads `CLAUDE.md`/`AGENTS.md` and runs a shell (Claude Code, Codex, Antigravity, ...).
+
+**Task queue on GitHub issues** (`scripts/task.sh`)
+- Statuses as labels: `backlog`, `ready`, `input-needed`, `on-hold`; priorities `p1`/`p3`; `ws:` workstreams; `agent:pm` for a product-manager agent; `worker:<engine>` pins.
+- Race-safe claims as commits on `claim/<n>` branches, stale after 2 h. REST only (`gh api`), so it works where GraphQL is blocked.
+- One queue across the workspace repo and every repo marked `tasks: true`; in a shared repo (`tasks: assigned`) each person's agents take only the issues assigned to them.
+- One workstream filter for every agent: `filter:` in `workers.yaml`.
+- Decision cards: one short card per question (options, recommendation, up to 5 bullets, images via `task.sh upload`); required before material architecture, security or product choices.
+- `input-needed` replaces `in-review` (old label still read; `task.sh setup <repo> --rename-in-review` renames it).
+
+**Skills**
+- `autopilot`: take the next task, do it end to end, land, verify, release. Runs unattended from a scheduled task, cron or a dispatcher (assigned task mode).
+- `help-human`: turn a fuzzy idea into a goal and a plan.
+- `agent-usage`: how much of each agent subscription is left.
+
+**Boss, the Android app** (`boss/`)
+- The queue on your phone: answer decision cards with one tap, move tasks, search, activity, a home-screen widget, zoomable card images.
+- Runs and Usage tabs, filled by `scripts/run-record.py` (agent runs as records on a `runs` branch) and `scripts/collect-usage.py` (quota snapshot).
+- Shares test fixtures with `task.py`, so the app and the script read the task format the same way.
