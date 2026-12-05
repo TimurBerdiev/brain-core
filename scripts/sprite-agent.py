@@ -21,9 +21,6 @@ import uuid
 
 
 REMOTE = None  # default: the origin of the workspace this script lives in
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-config = __import__("sprite-config")
 
 
 def run(*args, cwd=None):
@@ -126,7 +123,11 @@ PROVIDER_FILES = {
 
 def provider_files(root=None):
     files = dict(PROVIDER_FILES)
-    extra = config.get("sprites.env_files", root) or {}
+    path = Path(root) / "workers.yaml"
+    extra = {}
+    if path.is_file():
+        import yaml
+        extra = ((yaml.safe_load(path.read_text()) or {}).get("sprites") or {}).get("env_files") or {}
     if not isinstance(extra, dict):
         raise RuntimeError("workers.yaml sprites.env_files must map VARIABLE: path under ~/.config")
     files.update({str(k): str(v) for k, v in extra.items()})
@@ -150,10 +151,12 @@ def provider_env(env, home=None, files=None):
 
 
 def workspace_remote():
-    remote = run("git", "remote", "get-url", "origin", cwd=config.workspace_root())
-    if not remote:
-        raise RuntimeError("no origin remote in the workspace; pass --remote")
-    return remote
+    # Self-contained on purpose: a launcher may run as a lone copy outside any checkout (then pass --remote).
+    out = subprocess.run(["git", "remote", "get-url", "origin"], cwd=Path(__file__).resolve().parent,
+                         text=True, capture_output=True)
+    if out.returncode or not out.stdout.strip():
+        raise RuntimeError("not inside a workspace checkout with an origin remote; pass --remote")
+    return out.stdout.strip()
 
 
 def main():
