@@ -49,6 +49,13 @@ class UsageTests(unittest.TestCase):
                 "  other:\n    cli: aider\n  cx:\n    cli: codex  # note\n")
             self.assertEqual(["claude", "codex"], usage.engines(root))
 
+    def test_home_repo_outside_a_workspace_uses_the_last_published_repo(self):
+        with tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as root:
+            with self.assertRaises(RuntimeError):
+                usage.home_repo(state, root)
+            Path(state, "repo").write_text("owner/brain\n")
+            self.assertEqual("owner/brain", usage.home_repo(state, root))
+
     AGY_SCREEN = """└ Models & Quota
   Account: someone@example.invalid
 GEMINI MODELS

@@ -17,6 +17,8 @@ On the agent machine, from the workspace, with its login-shell environment:
 python3 scripts/collect-usage.py --publish        # --repo owner/name to publish elsewhere than origin
 ```
 
+A copy run outside the workspace (say, fetched by a CI job) has no origin to go by: it publishes to the repo this machine published to last (`~/.config/boss-usage/repo`), or needs `--repo`.
+
 From a remote session, launch it the way the workspace launches anything that outlives one call (its run launcher, detached, with a ~5 min time limit), then read the last line of the log: each provider's window count and error. The full snapshot stays in `~/.config/boss-usage/usage.json`.
 
 **Never run it under the launcher's `antigravity` lock.** The collector takes that lock itself (`$AGENT_RUNS/.lock-antigravity`, default `~/agent-runs`) without waiting; if the lock is held it treats Antigravity as busy and skips it.

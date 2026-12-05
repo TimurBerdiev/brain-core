@@ -322,12 +322,17 @@ def api(repo, path, method="GET", data=None):
     return json.loads(p.stdout)
 
 
-def home_repo(root=ROOT):
+def home_repo(state_dir, root=ROOT):
+    """The workspace's GitHub origin; else the repo this machine published to last (a copy of the
+    script run outside the workspace, e.g. fetched by a CI job, still knows where to publish)."""
     url = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"],
                          capture_output=True, text=True).stdout.strip()
     m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
-    if not m: raise RuntimeError("No GitHub origin for the workspace; pass --repo owner/name")
-    return m.group(1)
+    if m: return m.group(1)
+    try: last = (Path(state_dir) / "repo").read_text().strip()
+    except OSError: last = ""
+    if re.fullmatch(r"[\w.-]+/[\w.-]+", last): return last
+    raise RuntimeError("No GitHub origin for the workspace; pass --repo owner/name")
 
 
 def publish(repo, snapshot):
@@ -364,7 +369,10 @@ def main():
         snapshot = collect(old)
         temp = path.with_suffix(".tmp")
         temp.write_text(json.dumps(snapshot, indent=2) + "\n"); temp.chmod(0o600); temp.replace(path)
-        if args.publish: publish(args.repo or home_repo(), snapshot)
+        if args.publish:
+            repo = args.repo or home_repo(args.state_dir)
+            publish(repo, snapshot)
+            (args.state_dir / "repo").write_text(repo + "\n")
         print(json.dumps({"providers": [{"key": p["key"], "windows": len(p["windows"]), "error": p.get("error", "")} for p in snapshot["providers"]]}))
 
 
