@@ -26,8 +26,8 @@ A Brain workspace has three jobs:
 | `career/` | Brag log, goals, CV |
 | `notes/` | `inbox.md` for quick capture, `YYYY/YYYY-MM-DD.md` daily logs |
 | `gdrive/` | *(gitignored, optional)* Local copy of a Google Drive folder, synced with `scripts/sync-gdrive.sh` (rclone). Binaries, scans and sensitive documents go here, never in git |
-| `scripts/` | Symlinks into `core/scripts/` (`task.sh`, `sync-repos.sh`, `sync-gdrive.sh`, `core.sh`) plus the workspace's own scripts |
-| `.claude/skills/` | Symlinks into `core/skills/` (`autopilot`, `help-human`) plus the workspace's own skills |
+| `scripts/` | Symlinks into `core/scripts/` (`task.sh`, `sync-repos.sh`, `sync-gdrive.sh`, `core.sh`, and for agent machines that feed the Boss app `run-record.py` (Runs) and `collect-usage.py` (Usage)) plus the workspace's own scripts |
+| `.claude/skills/` | Symlinks into `core/skills/` (`autopilot`, `help-human`, `agent-usage`) plus the workspace's own skills |
 | `core/boss/` | The Boss Android app (source; install the APK from Brain Core's releases). It reads the task format below, so a change to one changes the other ([boss/README.md](boss/README.md)) |
 
 ## Standing rules
