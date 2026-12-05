@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run long work on a Sprite (Fly.io) without it falling asleep (.claude/skills/run-on-sprite).
+# Run long work on a Sprite (Fly.io) without it falling asleep (skills/run-on-sprite).
 #
 # A Sprite pauses ~30 s after its last connection closes, and everything on it freezes, so a
 # detached agent stalls until someone connects again. While a command runs here, a heartbeat keeps
@@ -19,7 +19,7 @@
 # --record <owner/repo> publishes the run to that repo's `runs` branch (scripts/run-record.py), where the
 # Boss app lists it: `running` at start, the outcome at the end. The command finds $RUN_RESULT in its
 # environment: the JSON verdict it writes there (status, summary, target, checks, links, issues) goes into
-# the record (format: .claude/skills/run-on-sprite).
+# the record (format: skills/run-on-sprite, "Run records").
 set -euo pipefail
 
 ROOT=${SPRITE_RUNS:-$HOME/agent-runs}

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Orchestrator helpers on the agent machines (.claude/skills/orchestrator). Every call returns in seconds.
+# Orchestrator helpers on the agent machines (skills/orchestrator). Every call returns in seconds.
 #
 #   orchestrator.sh acquire <owner> [--ttl 20m]   # take the lease; exit 75 if another owner holds a fresh one
 #   orchestrator.sh renew <owner> [--ttl 20m]     # refresh it; exit 75 if it was lost (expired and taken)
