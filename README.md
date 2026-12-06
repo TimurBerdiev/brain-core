@@ -4,6 +4,8 @@
 
 **The public core for your personal AI Brain.** One private Git repo (your **Brain**, or command center) that remembers for you, knows all your projects, and runs your coding agents as a team that comes to you only when a decision is really yours.
 
+- **All your projects in one place.** Your Brain knows every repo you work on, each with its own branch, rules and way of landing changes, and one task queue spans them all.
+- **Your rules, your way.** The shared manual is only the base: your own `CLAUDE.md` overrides any part of it, and your own skills and scripts sit next to the shared ones. It bends to how you work.
 - **Completely free.** MIT-licensed. No subscription, no account, no server to host.
 - **Zero AI vendor lock-in.** Your working memory, rules, and task queue live in your Git repo—not trapped inside one AI company's app. Switch between **Claude Code, Codex, Antigravity**, or whatever comes next without losing a thing.
 - **Pure Git.** Plain files, commits, and GitHub issues. No database, no SaaS, no extra app: clone the repo and you have everything.
