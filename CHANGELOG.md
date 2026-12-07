@@ -10,7 +10,7 @@ Update a workspace with `scripts/core.sh pull` (or `git subtree pull --prefix=co
 - Scripts: `sprite-run.sh` (detached runs with keep-awake, time limit, locks, run records), `sprite-agent.py` (own clones per run), `orchestrator.sh` (lease, log, lane look), `lane-clone.sh` (copy a Sprite's setup to a new lane), `sprite-config.py`; settings in `workers.yaml` (`lanes:`, `jobs:`, `sprites:`).
 - Skills: `run-on-sprite`, `orchestrator`; sample `templates/skills/orchestrator-jobs` for your own job kinds.
 
-**Docs:** the README and the social preview image now show the whole picture: memory, all your projects, your own rules, and the agent team.
+**Docs:** the README and the social preview image now show the whole picture: memory, all your projects, your own rules, and the agent team; not only for coding agents, and not a SaaS (open source, Git is all you need).
 
 ## v0.1.0 (2026-12-05)
 
