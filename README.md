@@ -2,10 +2,13 @@
 
 ![Brain Core in 10 seconds: agents work a shared queue, you answer a decision card on your phone, the agent ships](docs/demo.gif)
 
-**The public core for your personal AI Brain.** One private Git repo (your **Brain**, or command center) that remembers for you, knows all your projects, and runs your coding agents as a team that comes to you only when a decision is really yours.
+**The open-source core for your personal AI Brain.** One private Git repo (your **Brain**, or command center) that remembers for you, knows all your projects, and runs your AI agents as a team that comes to you only when a decision is really yours. For code and for everything else: a move, a side project, paperwork, a trip.
+
+**Not a SaaS.** Brain Core is completely open source and runs on your own Git repo. Git is the only thing you need: no account, no server, no subscription.
 
 - **All your projects in one place.** Your Brain knows every repo you work on, each with its own branch, rules and way of landing changes, and one task queue spans them all.
 - **Your rules, your way.** The shared manual is only the base: your own `CLAUDE.md` overrides any part of it, and your own skills and scripts sit next to the shared ones. It bends to how you work.
+- **Not just for code.** Coding agents are where it started, but your Brain holds any work an agent can help with: notes, plans, documents, research, decisions, each in its own workstream next to your code projects.
 - **Completely free.** MIT-licensed. No subscription, no account, no server to host.
 - **Zero AI vendor lock-in.** Your working memory, rules, and task queue live in your Git repo—not trapped inside one AI company's app. Switch between **Claude Code, Codex, Antigravity**, or whatever comes next without losing a thing.
 - **Pure Git.** Plain files, commits, and GitHub issues. No database, no SaaS, no extra app: clone the repo and you have everything.
@@ -34,7 +37,7 @@ Brain Core flips that. Your working memory, rules, skills, and task queue alread
 
 ## What's inside
 
-A personal Brain (command center) for working with coding agents (Claude Code, Codex, Antigravity, others): one private Git repo that sits above all your code repos and holds your notes, your repo registry, and a task queue that agents pick up on their own.
+A personal Brain (command center) for working with AI agents (Claude Code, Codex, Antigravity, others), on code and on everything else: one private Git repo that sits above all your code repos and holds your notes, your repo registry, and a task queue that agents pick up on their own.
 
 - **A manual for agents** ([MANUAL.md](MANUAL.md)): how your Brain is laid out, standing rules, how changes land in each repo.
 - **A task queue on GitHub issues** (`scripts/task.sh`): statuses as labels, race-safe claims as commits on `claim/<n>` branches, decision cards when an agent needs your answer. One queue across your Brain repo and any repo marked `tasks: true`; in a repo shared with others (`tasks: assigned`) each person's agents take only the issues assigned to them.
