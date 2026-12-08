@@ -12,6 +12,8 @@ Update a workspace with `scripts/core.sh pull` (or `git subtree pull --prefix=co
 
 **Docs:** the README and the social preview image now show the whole picture: memory, all your projects, your own rules, and the agent team; not only for coding agents, and not a SaaS (open source, Git is all you need).
 
+**Setup:** `SETUP.md` tested from scratch as a newcomer. The prerequisites now check for `git subtree`, fall back to the system PyYAML package where pip refuses ("externally-managed-environment"), and switch `gh` to HTTPS when there is no SSH key. A failed first push gets a recovery step.
+
 ## v0.1.0 (2026-12-05)
 
 The first versioned release: everything since the start (2026-11-12).
