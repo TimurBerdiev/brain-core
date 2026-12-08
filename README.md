@@ -2,6 +2,9 @@
 
 ![Brain Core in 10 seconds: agents work a shared queue, you answer a decision card on your phone, the agent ships](docs/demo.gif)
 
+[![Watch the 74-second video: a GitHub issue, an agent on its own machine, a decision card on your phone, the change ships](docs/demo-video.png)](docs/demo.mp4)  
+**▶ [The whole loop in 74 seconds](docs/demo.mp4)** (with narration)
+
 **The open-source core for your personal AI Brain.** One private Git repo (your **Brain**, or command center) that remembers for you, knows all your projects, and runs your AI agents as a team that comes to you only when a decision is really yours. For code and for everything else: a move, a side project, paperwork, a trip.
 
 **Not a SaaS.** Brain Core is completely open source and runs on your own Git repo. Git is the only thing you need: no account, no server, no subscription.
