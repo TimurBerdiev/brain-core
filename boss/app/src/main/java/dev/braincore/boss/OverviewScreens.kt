@@ -32,7 +32,7 @@ private fun overviewAgo(iso: String, now: Long): String = millis(iso).takeIf { i
 internal fun OverviewNavigation(selected: String, onSelect: (String) -> Unit) {
     Surface(tonalElevation = 2.dp) {
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            listOf("Tasks", "Activity", "Runs", "Usage").forEach { tab ->
+            listOf("Tasks", "Activity", "Usage").forEach { tab ->
                 TextButton(onClick = { onSelect(tab) }) {
                     Text(tab, fontWeight = if (selected == tab) FontWeight.Bold else FontWeight.Normal,
                         color = if (selected == tab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -51,90 +51,6 @@ internal fun OverviewBar(title: String, loading: Boolean, onRefresh: () -> Unit,
         else IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Refresh $title") }
         IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
     })
-}
-
-@Composable
-internal fun ActivityScreen(onSettings: () -> Unit) {
-    val ctx = LocalContext.current
-    val uri = LocalUriHandler.current
-    val scope = rememberCoroutineScope()
-    var entries by remember { mutableStateOf(Store.activity(ctx)) }
-    var repos by remember { mutableStateOf(Store.activityCandidates(ctx)) }
-    var watched by remember { mutableStateOf(Store.watchedRepos(ctx)) }
-    var hours by rememberSaveable { mutableStateOf(24) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
-    var synced by remember { mutableStateOf(Store.activitySynced(ctx)) }
-    var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while (true) { delay(60_000); now = System.currentTimeMillis() } }
-    fun refresh() = scope.launch {
-        if (loading) return@launch
-        loading = true; error = ""
-        try {
-            try { repos = Store.refreshActivityCandidates(ctx) }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = "Repository list: ${Store.describe(e)}" }
-            val (fresh, warning) = Store.syncActivity(ctx)
-            entries = fresh; error = listOf(error, warning).filter(String::isNotBlank).joinToString("\n")
-            synced = Store.activitySynced(ctx); now = System.currentTimeMillis()
-        } catch (e: CancellationException) { throw e
-        } catch (e: Exception) { error = Store.describe(e)
-        } finally { loading = false }
-    }
-    LaunchedEffect(watched) { refresh() }
-    ActivityContent(entries, repos, watched, hours, now, loading, error, synced,
-        onHours = { hours = it }, onWatch = { watched = it; Store.watchRepos(ctx, it) },
-        onRefresh = { refresh() }, onSettings = onSettings, onOpen = { uri.openUri(it) }, homeRepo = Store.repo(ctx))
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ActivityContent(
-    entries: List<ActivityItem>, repos: List<String>, watched: Set<String>, hours: Int, now: Long,
-    loading: Boolean, error: String, syncedAt: Long, onHours: (Int) -> Unit, onWatch: (Set<String>) -> Unit,
-    onRefresh: () -> Unit, onSettings: () -> Unit, onOpen: (String) -> Unit,
-    homeRepo: String = "",
-) {
-    var choosing by rememberSaveable { mutableStateOf(false) }
-    var draft by remember(watched) { mutableStateOf(watched) }
-    val visible = activitySince(entries.filter { it.repo in watched }, hours, now)
-    Scaffold(topBar = { OverviewBar("Activity", loading, onRefresh, onSettings, AiReference.screen("Activity", homeRepo)) }) { pad ->
-        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-                Text("What changed", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("Code, tasks and agent activity across your repositories", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(1 to "Last hour", 24 to "24 hours", 72 to "3 days").forEach { (n, label) ->
-                        FilterChip(selected = hours == n, onClick = { onHours(n) }, label = { Text(label) })
-                    }
-                }
-                TextButton(onClick = {
-                    if (choosing) onWatch(draft) else draft = watched
-                    choosing = !choosing
-                }, enabled = !loading) { Text("Watching ${watched.size} repositories · ${if (choosing) "Done" else "Edit"}") }
-                if (choosing) repos.forEach { repo ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = repo in draft, onCheckedChange = { draft = if (it) draft + repo else draft - repo }, enabled = !loading)
-                        Text(repo, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                if (syncedAt > 0) Text("Last checked ${overviewAgo(Instant.ofEpochMilli(syncedAt).toString(), now)}", style = MaterialTheme.typography.labelMedium)
-                Text("Task events can arrive later than commits. Author names are shown when GitHub provides them.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (error.isNotBlank()) item { ErrorBanner(error) }
-            if (visible.isEmpty() && !loading) item { Panel { Text(if (watched.isEmpty()) "Choose repositories to watch." else "No activity in this period.", Modifier.padding(20.dp)) } }
-            items(visible, key = { it.repo + ":" + it.id }) { event ->
-                Panel(onClick = { if (event.url.startsWith("https://github.com/")) onOpen(event.url) }) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("${event.repo.substringAfter('/')} · ${event.kind} · ${overviewAgo(event.at, now)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                        Text(event.title, style = MaterialTheme.typography.titleMedium)
-                        AskAiAction(AiReference.activity(event), description = "Ask AI about this change")
-                        if (event.detail.isNotBlank()) Text(event.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable

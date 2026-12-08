@@ -1,7 +1,17 @@
 # Brain Core
 
-**The public core for your personal AI Brain.** One private Git repo (your **Brain**, or command center) that remembers for you, knows all your projects, and runs your coding agents as a team that comes to you only when a decision is really yours.
+![Brain Core in 10 seconds: agents work a shared queue, you answer a decision card on your phone, the agent ships](docs/demo.gif)
 
+[![Watch the 74-second video: a GitHub issue, an agent on its own machine, a decision card on your phone, the change ships](docs/demo-video.png)](docs/demo.mp4)  
+**▶ [The whole loop in 74 seconds](docs/demo.mp4)** (with narration)
+
+**The open-source core for your personal AI Brain.** One private Git repo (your **Brain**, or command center) that remembers for you, knows all your projects, and runs your AI agents as a team that comes to you only when a decision is really yours. For code and for everything else: a move, a side project, paperwork, a trip.
+
+**Not a SaaS.** Brain Core is completely open source and runs on your own Git repo. Git is the only thing you need: no account, no server, no subscription.
+
+- **All your projects in one place.** Your Brain knows every repo you work on, each with its own branch, rules and way of landing changes, and one task queue spans them all.
+- **Your rules, your way.** The shared manual is only the base: your own `CLAUDE.md` overrides any part of it, and your own skills and scripts sit next to the shared ones. It bends to how you work.
+- **Not just for code.** Coding agents are where it started, but your Brain holds any work an agent can help with: notes, plans, documents, research, decisions, each in its own workstream next to your code projects.
 - **Completely free.** MIT-licensed. No subscription, no account, no server to host.
 - **Zero AI vendor lock-in.** Your working memory, rules, and task queue live in your Git repo—not trapped inside one AI company's app. Switch between **Claude Code, Codex, Antigravity**, or whatever comes next without losing a thing.
 - **Pure Git.** Plain files, commits, and GitHub issues. No database, no SaaS, no extra app: clone the repo and you have everything.
@@ -30,13 +40,14 @@ Brain Core flips that. Your working memory, rules, skills, and task queue alread
 
 ## What's inside
 
-A personal Brain (command center) for working with coding agents (Claude Code, Codex, Antigravity, others): one private Git repo that sits above all your code repos and holds your notes, your repo registry, and a task queue that agents pick up on their own.
+A personal Brain (command center) for working with AI agents (Claude Code, Codex, Antigravity, others), on code and on everything else: one private Git repo that sits above all your code repos and holds your notes, your repo registry, and a task queue that agents pick up on their own.
 
 - **A manual for agents** ([MANUAL.md](MANUAL.md)): how your Brain is laid out, standing rules, how changes land in each repo.
 - **A task queue on GitHub issues** (`scripts/task.sh`): statuses as labels, race-safe claims as commits on `claim/<n>` branches, decision cards when an agent needs your answer. One queue across your Brain repo and any repo marked `tasks: true`; in a repo shared with others (`tasks: assigned`) each person's agents take only the issues assigned to them.
 - **Repo registry** (`repos.yaml` + `scripts/sync-repos.sh`): every repo with its working branch and `pr_policy`.
-- **Skills**: `autopilot` (do the next task end to end, unattended) and `help-human` (turn a fuzzy idea into a plan, one question at a time).
-- **Boss, the phone app** ([boss/](boss/README.md)): an Android app and widget for the same queue. Answer decision cards with one tap, move tasks, watch agent runs and activity. It talks to GitHub with your own token; no server. Install the APK from [Releases](https://github.com/rawmahn/brain-core/releases/latest).
+- **Skills**: `autopilot` (do the next task end to end, unattended), `help-human` (turn a fuzzy idea into a plan, one question at a time) `agent-usage` (how much of each agent subscription is left), and for [agents on Sprites](SPRITES.md) `run-on-sprite` and `orchestrator`.
+- **Building blocks** ([blocks/](blocks/README.md), `core/init.sh --add <block>`): a nightly `release`, a daily `product-manager` run, a post-release `deep-test`, the `orchestrator`'s job table, and rules for your `CLAUDE.md` (staging free / production with your OK, collaborators' tasks read-only, fix the friction where it bites). A block's skill stays in core and keeps improving; your product's details go in a small `-local` file next to it.
+- **Boss, the phone app** ([boss/](boss/README.md)): an Android app and widget for the same queue. Answer decision cards with one tap, move tasks, see what your agents did and their subscription usage. It talks to GitHub with your own token; no server. On the machine your agents run on, `scripts/run-record.py` publishes each run for its Activity tab and `scripts/collect-usage.py` the quota snapshot for its Usage tab. Install the APK from [Releases](https://github.com/rawmahn/brain-core/releases/latest).
 - **Slack interface** (`scripts/slack-bridge.sh`): use a Slack channel (e.g. `#brain`) as a daily interface while keeping GitHub Issues as the source of truth—[create prioritized tasks from messages](#slack-task-intake), keep one live Block Kit task card updated in place while appending only meaningful milestones (`claimed`, `blocked`, `decision_answered`, `priority_changed`, `completed`, `dropped`) in its thread, render native decision cards (question, recommendation, evidence, Yes/No/Ask), write answers back to GitHub so agents resume, sync pending Boss decision cards into the channel's Slack Canvas to-do checklist and work tracker, and push open decisions one-way into Slack's native Later / To-dos tab via `sync-reminders` (`SLACK_USER_TOKEN`; deduplicated with a marker on the GitHub issue, checked off manually in Slack); `task.sh set|release ... input-needed --card` runs it automatically for the new card whenever `SLACK_USER_TOKEN` is set.
 
 Your Brain mounts this repo at `core/` as a [git subtree](https://github.com/git/git/blob/master/contrib/subtree/git-subtree.adoc), so every clone, cloud session and CI job has it with no extra step. Your own notes and rules stay in your Brain; `core/` stays shared.
@@ -99,6 +110,8 @@ Your computer can be off, and multiple scheduled runs or interactive sessions wo
 - **Repo access:** connect any code repos from `repos.yaml` that the scheduled task should edit so the cloud environment can clone and push to them. If a repo or credential isn't reachable in a cloud session, `/autopilot` skips tasks that require it and moves to the next qualifying task.
 - **Branch cleanup:** releasing never deletes `claim/<n>` branches (some cloud sandboxes block deleting refs); run `scripts/task.sh prune` occasionally from a local machine to clean up closed claims.
 - **Local / VM option:** if a task needs local tools, private keys, or specific environments, you can run the exact same `/autopilot` prompt via `cron` / `launchd` (e.g. `claude -p "/autopilot"`) or on a dedicated VM.
+
+**Agents on Sprites (a team of agents, around the clock):** run one agent per [Sprite](https://sprites.dev) (a small persistent VM on Fly.io), kept awake while it works, with an hourly orchestrator that hands them tasks by quota, watches every run and repairs what breaks. Setup and cost: [SPRITES.md](SPRITES.md).
 
 ## Updating
 

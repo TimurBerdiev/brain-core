@@ -134,7 +134,6 @@ private fun Root(open: MutableState<String?>) {
                 screenState.SaveableStateProvider(tab) {
                     when (tab) {
                         "Activity" -> ActivityScreen(onSettings = { settings = true })
-                        "Runs" -> RunsScreen(onSettings = { settings = true })
                         "Usage" -> UsageScreen(onSettings = { settings = true })
                         else -> ListScreen(
                             onOpen = { open.value = it },
