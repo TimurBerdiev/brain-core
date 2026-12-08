@@ -6,9 +6,14 @@ Update a workspace with `scripts/core.sh pull` (or `git subtree pull --prefix=co
 
 ## Unreleased
 
+**Building blocks** ([blocks/README.md](blocks/README.md)): bootstrap a Brain from parts. `core/init.sh --add <block>...` links a block's skill, copies its `-local` part (your product's details) to fill in, and adds its rule to your `CLAUDE.md`; `core/init.sh --add` lists them.
+- `release` (nightly or hotfix: freeze staging, test, deploy the tested commit, smoke-test production, approved release actions), `product-manager` (daily: analytics, feedback, errors, costs, the analytics inbox; fixes to developers, choices to you as cards), `deep-test` (acceptance run after a release), `orchestrator` (your job table for agents on Sprites).
+- Rules: `prod-access` (staging free, production with your OK), `task-ownership` (collaborators' tasks are read-only), `fix-friction` (leave the fix where the next agent looks).
+- The skills are no longer samples to copy: they live in core and improve with each update. **From the samples:** move what you changed into `.claude/skills/<name>-local/SKILL.md` (`core/init.sh --add <name>` creates it), then delete your copy and run `core/init.sh --add <name>` again to link the core skill. `core/templates/skills/` is gone.
+
 **Agents on Sprites** ([SPRITES.md](SPRITES.md)): one agent per Sprite (Fly.io), kept awake while it works, and an hourly orchestrator that hands out tasks by quota.
 - Scripts: `sprite-run.sh` (detached runs with keep-awake, time limit, locks, run records), `sprite-agent.py` (own clones per run), `orchestrator.sh` (lease, log, lane look), `lane-clone.sh` (copy a Sprite's setup to a new lane), `sprite-config.py`; settings in `workers.yaml` (`lanes:`, `jobs:`, `sprites:`).
-- Skills: `run-on-sprite`, `orchestrator`; sample `templates/skills/orchestrator-jobs` for your own job kinds.
+- Skills: `run-on-sprite`, `orchestrator`; your own job kinds in `orchestrator-jobs` (`core/init.sh --add orchestrator`).
 
 **Boss: Activity is now what your agents did.** The Activity tab lists agent runs with a summary of the last 24 h / 3 days / 7 days (runs per kind, agent time, tasks done and waiting on you); each run shows its task's title and opens to the agent's report. The old Activity feed (commits and GitHub events) and the separate Runs tab are gone.
 - Run records gain `title`, `task`, `task_status` and `report`. `run-record.py` fills a develop run's task title and its status after the run, and takes the task's Log comment as the report when the agent wrote none; `sprite-run.sh start --title` names other runs. Skills that write `$RUN_RESULT` can add `title` and `report`; the autopilot now does.

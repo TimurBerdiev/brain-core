@@ -40,7 +40,7 @@ Run your agents around the clock on [Sprites](https://sprites.dev) (small persis
    ```
 4. **More lanes** (optional): create the Sprites, then `scripts/lane-clone.sh pack` on the home lane and `unpack` on each new one (headers in the script), sign each in to Codex on its own, and add it to `lanes:` once `lane-clone.sh check` passes.
 5. **The schedule.** One hourly scheduled task (e.g. a Claude Code scheduled task with the Sprites connector) on your Brain repo with the prompt `/orchestrator`. It is the only schedule: the orchestrator starts every other job.
-6. **Your job kinds** (optional): anything beyond developer tasks (a nightly release, a daily PM run) goes in a skill of your own, `.claude/skills/orchestrator-jobs/SKILL.md`: when each job is due, its brief, time limit and record repo, plus your engine flags and quota reserves. Start from [the sample](templates/skills/orchestrator-jobs/SKILL.md).
+6. **Your job kinds** (optional): anything beyond developer tasks (a nightly release, a daily PM run) goes in a skill of your own, `.claude/skills/orchestrator-jobs/SKILL.md`: when each job is due, its brief, time limit and record repo, plus your engine flags and quota reserves. `core/init.sh --add orchestrator` puts a starting point there ([blocks](blocks/README.md)).
 
 ## Cost
 
