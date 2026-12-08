@@ -54,19 +54,22 @@ cd ~/<workspace> && git pull --ff-only -q && scripts/sprite-run.sh start dev-81 
 
 ## Run records (what the Boss app lists)
 
-A run started with `--record <owner/repo>` is published to that repo's **`runs` branch** by `scripts/run-record.py`: `runs/<id>.json` per run and `runs/index.json`, the newest 200, which the Boss app's Runs list reads (format: [boss/README.md](../../boss/README.md), "Run records"). It is written at start (`running`, with the deadline) and at the end. The branch belongs to the agents: don't build on, merge or edit it by hand.
+A run started with `--record <owner/repo>` is published to that repo's **`runs` branch** by `scripts/run-record.py`: `runs/<id>.json` per run and `runs/index.json`, the newest 200, which the Boss app's Activity tab reads (format: [boss/README.md](../../boss/README.md), "Run records"). It is written at start (`running`, with the deadline) and at the end. The branch belongs to the agents: don't build on, merge or edit it by hand.
 
 The run's own verdict comes from **`$RUN_RESULT`**, a path every recorded command finds in its environment. A skill that runs this way writes, before it ends, a JSON object with these fields (anything else is dropped; texts are trimmed):
 
 ```json
 {"status": "passed | failed | blocked | skipped",
+ "title": "what the run was about, if not a task's title",
  "summary": "one line a person reads in the list",
+ "report": "what you did, in short markdown: a few bullets (up to 2,000 characters)",
  "target": {"ref": "prod-2026-11-22", "sha": "<full 40-char sha it tested>", "env": "staging | production"},
  "checks": [{"name": "signup", "result": "pass | fail | blocked | skip", "note": "the number or symptom"}],
  "links": [{"label": "Log", "url": "https://..."}],
  "issues": ["app#90"]}
 ```
 
+- The Boss app's Activity tab shows `title`, `summary` and, on a tap, `report`: write them for the owner, who reads them on a phone. A develop run (`AGENT_TASK_NUMBER` set) gets its task's title by itself and, at the end, the task's new status; without a `report` its last Log comment on the task becomes the report. `sprite-run.sh start --title <text>` names any other run.
 - `passed`: everything it set out to check worked. `failed`: something is broken (the issues say what). `blocked`: it couldn't do its job for an outside reason (a token, a cap, a frozen environment). `skipped`: nothing to do ("nothing new").
 - Without a verdict the record says `done` (exit 0) or `error`; a time limit makes it `timeout`, `stop` makes it `stopped`. The Boss app shows a `running` record past its deadline as `lost`.
 - A verdict with a full `target.sha` also sets a commit status `agents/<kind>` on that commit (✓/✗ in GitHub).

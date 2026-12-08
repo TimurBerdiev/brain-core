@@ -349,20 +349,9 @@ class ScreenshotTest {
         assertChooser(AiReference.task(task, "alex/brain"))
     }
 
-    @Test fun activityAskAi() {
-        val event = ActivityItem("1", "alex/app", "Fix #86", "Private log", "2026-11-14T17:45:00Z", "https://github.com/alex/app/commit/abc", "Commit")
-        shoot("activity-ask-ai") {
-            ActivityContent(listOf(event), listOf(event.repo), setOf(event.repo), 24, overviewNow, false, "", 0,
-                {}, {}, {}, {}, {}, homeRepo = "alex/brain")
-        }
-        rule.onNodeWithContentDescription("Ask AI about this change").performClick()
-        assertChooser(AiReference.activity(event))
-    }
-
     @Test fun activityHeaderAskAi() {
         shoot("activity-header-ask-ai") {
-            ActivityContent(emptyList(), emptyList(), emptySet(), 24, overviewNow, false, "", 0,
-                {}, {}, {}, {}, {}, homeRepo = "alex/brain")
+            ActivityContent(emptyList(), emptyMap(), emptySet(), overviewNow, false, "", {}, {}, {}, {}, homeRepo = "alex/brain")
         }
         rule.onNodeWithText("Ask AI").performClick()
         assertChooser(AiReference.screen("Activity", "alex/brain"))
@@ -380,12 +369,8 @@ class ScreenshotTest {
     @Test fun activity() = shoot("activity") {
         Column {
             Box(Modifier.weight(1f)) {
-                ActivityContent(listOf(
-                    ActivityItem("1", "alex/app", "Add Usage and Activity tabs", "alex · Codex", "2026-11-14T17:45:00Z", "https://github.com/alex/app", "Commit"),
-                    ActivityItem("2", "alex/brain", "#73 · Subscription usage", "claude-agent · Verified five-hour and weekly windows", "2026-11-14T16:30:00Z", "https://github.com/alex/brain/issues/73", "Comment"),
-                    ActivityItem("3", "alex/studio", "Fix export progress after reconnecting", "alex", "2026-11-14T15:10:00Z", "https://github.com/alex/studio", "Commit"),
-                ), listOf("alex/app", "alex/brain", "alex/studio"), setOf("alex/app", "alex/brain", "alex/studio"),
-                    24, overviewNow, false, "", overviewNow, {}, {}, {}, {}, {})
+                ActivityContent(sampleRuns, emptyMap(), emptySet(), overviewNow, false, "", {}, {}, {}, {},
+                    taskTitle = { if (it.taskNumber() == 41) "Retry checkout when the payment script fails" else "" })
             }
             OverviewNavigation("Activity") {}
         }
@@ -406,43 +391,55 @@ class ScreenshotTest {
     }
 
     private val sampleRuns = listOf(
-        RunEntry("alex/studio", "deep-test-20261122-095202-cd3b", "deep-test", "failed", "2026-11-14T16:52:00Z",
-            "2026-11-14T17:58:00Z", summary = "4 scenarios: 3 pass, 1 fail (voiceover drift on phone)",
+        RunEntry("alex/studio", "dev-42-20261114-170200-ab12", "dev-42", "done", "2026-11-14T17:02:00Z",
+            "2026-11-14T17:31:00Z", engine = "claude-code", title = "Disable Delete while a delete is pending",
+            task = "studio#42", taskStatus = "done"),
+        RunEntry("alex/studio", "pm-20261114-150000-cd34", "pm", "done", "2026-11-14T15:00:00Z", "2026-11-14T15:12:00Z",
+            engine = "claude-code", title = "Daily product run",
+            summary = "A class of 22 joined at once; 1 task filed, inbox clear"),
+        RunEntry("alex/studio", "dev-41-20261114-090000-ef56", "dev-41", "done", "2026-11-14T09:00:00Z", "2026-11-14T09:40:00Z",
+            engine = "codex", taskStatus = "input-needed"),
+        RunEntry("alex/studio", "deep-test-20261122-095202-cd3b", "deep-test", "failed", "2026-11-14T06:52:00Z",
+            "2026-11-14T07:58:00Z", summary = "4 scenarios: 3 pass, 1 fail (voiceover drift on phone)",
             sha = "12ab713aaaabbbbccccddddeeeeffff000011112", env = "staging", engine = "antigravity"),
         RunEntry("alex/studio", "release-20261114-024000-aa01", "release", "passed", "2026-11-14T02:40:00Z",
             "2026-11-14T03:05:00Z", summary = "Shipped e822aab: 40 commits, smoke 18/18 on staging and prod",
             ref = "prod-2026-11-14", env = "production", engine = "antigravity"),
-        RunEntry("alex/studio", "release-20261113-024000-bb02", "release", "running", "2026-11-13T02:40:00Z",
-            deadline = "2026-11-13T06:10:00Z", engine = "antigravity"),
+        RunEntry("alex/studio", "release-20261113-024000-bb02", "release", "running", "2026-11-12T02:40:00Z",
+            deadline = "2026-11-12T06:10:00Z", engine = "antigravity"),
     )
 
-    @Test fun runs() = shoot("runs") {
-        Column {
-            Box(Modifier.weight(1f)) {
-                RunsContent(sampleRuns, emptyMap(), emptySet(), overviewNow, false, "", {}, {}, {}, {})
-            }
-            OverviewNavigation("Runs") {}
-        }
+    @Test fun activityWeek() = shoot("activity-week") {
+        ActivityContent(sampleRuns, emptyMap(), emptySet(), overviewNow, false, "", {}, {}, {}, {}, days = 7)
     }
 
     @Test fun runOpened() {
         val run = sampleRuns[0]
         val key = run.repo + ":" + run.id
+        val detail = run.copy(report = "Disabled **Delete** while the request runs, and a 404 now counts as deleted.\n\n" +
+            "- tests: `npm test` 212/212\n- checked on staging: double tap deletes once, no error",
+            links = listOf(RunLink("Task log", "https://github.com/alex/studio/issues/42#issuecomment-1")))
+        var toggled = 0
+        shoot("run-opened") {
+            ActivityContent(sampleRuns, mapOf(key to detail), setOf(key), overviewNow, false, "", {}, {}, { toggled++ }, {})
+        }
+        rule.onNodeWithText("checked on staging", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Task log").assertIsDisplayed()
+        rule.onNodeWithText("Disable Delete while a delete is pending").performClick()
+        assertEquals(1, toggled)
+    }
+
+    @Test fun runChecks() {
+        val run = sampleRuns[3]
+        val key = run.repo + ":" + run.id
         val detail = run.copy(checks = listOf(
             RunCheck("mcp-agent-video", "pass", "3 scenes, 24 s, no render errors"),
-            RunCheck("studio-playback", "pass", "loads in 2.1 s, 0 page errors"),
-            RunCheck("voiceover", "fail", "drift 310 ms on phone (limit 100 ms)"),
-            RunCheck("export-download", "pass", "MP4 ready in 48 s")),
-            links = listOf(RunLink("Log", "https://github.com/alex/studio"), RunLink("Evidence", "https://console.cloud.google.com/")),
-            issues = listOf("studio#90"))
-        var toggled = 0
-        shoot("runs-opened") {
-            RunsContent(sampleRuns, mapOf(key to detail), setOf(key), overviewNow, false, "", {}, {}, { toggled++ }, {})
+            RunCheck("voiceover", "fail", "drift 310 ms on phone (limit 100 ms)")),
+            links = listOf(RunLink("Log", "https://github.com/alex/studio")), issues = listOf("studio#90"))
+        shoot("run-checks") {
+            ActivityContent(sampleRuns, mapOf(key to detail), setOf(key), overviewNow, false, "", {}, {}, {}, {}, days = 3)
         }
         rule.onNodeWithText("✗ voiceover — drift 310 ms on phone (limit 100 ms)").assertIsDisplayed()
-        rule.onNodeWithText("Lost", substring = true).assertIsDisplayed()
-        rule.onNodeWithText("4 scenarios: 3 pass, 1 fail (voiceover drift on phone)").performClick()
-        assertEquals(1, toggled)
     }
 
     @Test fun usageStale() = shoot("usage-stale") {
@@ -450,27 +447,20 @@ class ScreenshotTest {
             windows = listOf(UsageWindow("Codex", 90.0, 300, "2026-11-13T20:00:00Z")))), overviewNow, false, "offline", {}, {})
     }
 
-    @Test fun activityFiltersAndRepositorySelectionWork() {
-        var hours by mutableStateOf(24)
-        var watched by mutableStateOf(setOf("r/one"))
-        val entries = listOf(
-            ActivityItem("recent", "r/one", "Recent change", "", "2026-11-14T17:45:00Z", "https://github.com/r/one", "Commit"),
-            ActivityItem("earlier", "r/one", "Earlier change", "", "2026-11-14T16:00:00Z", "https://github.com/r/one", "Commit"))
-        shoot("activity-controls") {
-            ActivityContent(entries, listOf("r/one", "r/two"), watched, hours, overviewNow, false, "", overviewNow,
-                { hours = it }, { watched = it }, {}, {}, {})
+    @Test fun activityPeriodsFilterTheRunsAndTheSummary() {
+        var days by mutableStateOf(1)
+        shoot("activity-periods") {
+            ActivityContent(sampleRuns, emptyMap(), emptySet(), overviewNow, false, "", {}, {}, {}, {}, days = days, onDays = { days = it })
         }
-        rule.onNodeWithText("Earlier change").assertIsDisplayed()
-        rule.onNodeWithText("Last hour").performClick()
-        rule.onNodeWithText("Earlier change").assertDoesNotExist()
-        rule.onNodeWithText("Recent change").assertIsDisplayed()
-        rule.onNodeWithText("Watching 1 repositories · Edit").performClick()
-        rule.onNodeWithText("r/two").assertIsDisplayed()
-        rule.onNodeWithText("Watching 1 repositories · Done").performClick()
-        rule.runOnIdle { assertEquals(setOf("r/one"), watched) }
+        rule.onNodeWithText("5 runs", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Dev 2 · Deep test 1 · PM 1 · Release 1").assertIsDisplayed()
+        rule.onNodeWithText("2 tasks worked on · 1 done · 1 wait on you").assertIsDisplayed()
+        rule.onNodeWithText("Lost", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("7 days").performClick()
+        rule.runOnIdle { assertEquals(7, days) }
+        rule.onNodeWithText("6 runs", substring = true).assertIsDisplayed()
     }
 
-    // A long press on #44 (ready), the finger on the Backlog bubble.
     @Test fun bubbles() {
         val d = rule.density.density
         val press = Offset(200f * d, 810f * d) // on its row

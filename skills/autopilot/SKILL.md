@@ -79,5 +79,5 @@ selection and claim/release steps below:
    - Waits on something elsewhere (CI/deploy > 30 min, another task, an event): `--to on-hold --waiting-on "<condition>"`, plus `--check-after YYYY-MM-DD` if it can't be met before then.
    - Partial: no `--to` (stays `ready`, Next says what's left).
 
-8. **Report.** Final message in the session (not a notification), short: the task (#n, title), what was done, how it was verified, the new status, and anything the owner needs to do. If nothing was picked, list the tasks you skipped and why in one line each.
+8. **Report.** Final message in the session (not a notification), short: the task (#n, title), what was done, how it was verified, the new status, and anything the owner needs to do. If nothing was picked, list the tasks you skipped and why in one line each. If `$RUN_RESULT` is set (a recorded run, [run-on-sprite](../run-on-sprite/SKILL.md), "Run records"), also write there `{"summary": "<what changed, one line>", "report": "<the same report as short markdown bullets>", "links": [<the commit or deploy>], "issues": [<tasks filed>]}`: the owner reads it in the Boss app's Activity tab.
 
