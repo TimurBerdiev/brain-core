@@ -1,0 +1,1 @@
+- **Deep test on production (authorized {{DATE}}).** The [deep-test skill](.claude/skills/deep-test/SKILL.md) may create, change and delete the deep-test account's own data on production through the product (projects, uploads, exports). Billing is out of scope. Nothing else on production.

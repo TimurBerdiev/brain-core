@@ -32,7 +32,7 @@ Talk to a lane through the connector's `exec` with its Sprite name, as [run-on-s
 
 **Develop** is due when `task.sh next --all` has an issue (it applies `filter:`; it leaves out `agent:pm` issues and anything the workspace reserves for another job kind). Run: `dev-<n>`, 2h, `--record` the issue's repo, assigned task mode (below), brief: `Read CLAUDE.md and execute .claude/skills/autopilot/SKILL.md for the assigned task.`
 
-**Other job kinds** are the keys of `jobs:` in `workers.yaml` (their engine order) and the workspace's table of when each is due. A typical table, for a product with a nightly release and a daily product-manager run (sample skills in `core/templates/skills/`):
+**Other job kinds** are the keys of `jobs:` in `workers.yaml` (their engine order) and the workspace's table of when each is due. A typical table, for a product with a nightly release and a daily product-manager run (the `release` and `product-manager` [blocks](../../blocks/README.md)):
 
 | # | Job | Due when | Run |
 |---|---|---|---|
