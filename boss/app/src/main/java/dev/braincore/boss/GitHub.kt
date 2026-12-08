@@ -128,28 +128,6 @@ class GitHub(
         return RepoFile(text, o.getString("sha"))
     }
 
-    /** Main-branch changes plus task/agent events. Event retention and latency are GitHub's. */
-    internal suspend fun activity(since: String): Pair<List<ActivityItem>, List<String>> {
-        val result = mutableListOf<ActivityItem>()
-        val warnings = mutableListOf<String>()
-        for (page in 1..10) {
-            val commits = JSONArray(call("GET", "commits?since=$since&per_page=100&page=$page")).objects()
-            result += commits.map { commitActivity(repo, it) }
-            if (commits.size < 100) break
-            if (page == 10) warnings += "$repo: showing the latest 1,000 commits"
-        }
-        try {
-            for (page in 1..3) {
-                val events = JSONArray(call("GET", "events?per_page=100&page=$page")).objects()
-                result += events.filter { millis(it.optString("created_at")) >= millis(since) }.mapNotNull { eventActivity(repo, it) }
-                if (events.size < 100 || events.any { millis(it.optString("created_at")) < millis(since) }) break
-                if (page == 3) warnings += "$repo: GitHub's 300-event history may not cover the whole period"
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e
-        } catch (e: Exception) { warnings += "$repo task events: ${Store.describe(e)}" }
-        return result to warnings
-    }
-
     /** Commit [text] to [path] on the default branch; GitHub refuses (409) if the file changed since [sha] was read. */
     suspend fun putFile(path: String, text: String, sha: String, message: String) {
         val body = JSONObject().put("message", message).put("sha", sha)

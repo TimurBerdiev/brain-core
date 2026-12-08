@@ -6,7 +6,7 @@
 # a Sprite task registered (/.sprite/api.sock, POST/PUT /v1/tasks), which holds the Sprite awake.
 # The task expires 5 min after the last refresh, so a killed run can't keep the Sprite up for long.
 #
-#   sprite-run.sh start <name> [--timeout 3h] [--lock <key>]... [--record <owner/repo>] -- <command...>
+#   sprite-run.sh start <name> [--timeout 3h] [--lock <key>]... [--record <owner/repo> [--title <text>]] -- <command...>
 #                                          # detached; prints the run id
 #   sprite-run.sh status [<run-id>]        # recent runs, or one run with its log tail
 #   sprite-run.sh log <run-id> [lines]     # tail of the run's log (default 50)
@@ -17,9 +17,10 @@
 # --lock <key> allows one run per key at a time; repeat it for several. Agent runs take `lane` (one agent
 # per Sprite) plus their engine's key (`antigravity`, `claude-code`); see the orchestrator skill.
 # --record <owner/repo> publishes the run to that repo's `runs` branch (scripts/run-record.py), where the
-# Boss app lists it: `running` at start, the outcome at the end. The command finds $RUN_RESULT in its
-# environment: the JSON verdict it writes there (status, summary, target, checks, links, issues) goes into
-# the record (format: skills/run-on-sprite, "Run records").
+# Boss app lists it: `running` at start, the outcome at the end; --title names it there (a task run gets its
+# task's title by itself). The command finds $RUN_RESULT in its environment: the JSON verdict it writes there
+# (status, title, summary, report, target, checks, links, issues) goes into the record (format:
+# skills/run-on-sprite, "Run records").
 set -euo pipefail
 
 ROOT=${SPRITE_RUNS:-$HOME/agent-runs}
@@ -73,12 +74,13 @@ case $cmd in
   start)
     name=${1:?usage: sprite-run.sh start <name> [--timeout D] [--lock key]... -- command...}; shift
     valid "$name" name
-    limit=3h; lock=; record=
+    limit=3h; lock=; record=; title=
     while [ $# -gt 0 ] && [ "$1" != -- ]; do
       case $1 in
         --timeout) limit=${2:?}; shift 2 ;;
         --lock) valid "${2:?}" lock; lock="${lock:+$lock }$2"; shift 2 ;;
         --record) record=${2:?}; [[ $record =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "bad repo: $record" >&2; exit 2; }; shift 2 ;;
+        --title) title=${2:?}; shift 2 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
       esac
     done
@@ -91,6 +93,7 @@ case $cmd in
     if [ -n "$record" ]; then
       cp "$(dirname "$0")/run-record.py" "$d/" || { echo "no run-record.py next to $0" >&2; exit 2; }
       echo "$record" > "$d/record"
+      if [ -n "$title" ]; then printf '%s\n' "$title" > "$d/title"; fi
     fi
     printf '%s\0' "$@" > "$d/cmd"
     pwd > "$d/cwd"; echo "$limit" > "$d/timeout"; echo "$lock" > "$d/lock"
