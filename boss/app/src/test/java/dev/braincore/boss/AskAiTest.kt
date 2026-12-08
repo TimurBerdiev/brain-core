@@ -25,10 +25,9 @@ class AskAiTest {
         assertTrue(long.startsWith("#86: Title x"))
     }
 
-    @Test fun screensAndActivityNeverCarryLogsOrUsageData() {
+    @Test fun screensNeverCarryLogsOrUsageData() {
         assertEquals("Boss · Usage\nRepository: alex/brain", AiReference.screen("Usage", "alex/brain").text)
-        val event = ActivityItem("private-id", "alex/app", "Fix #86", "PRIVATE LOG", "private-time", "https://github.com/alex/app/commit/abc", "Commit")
-        assertEquals("Boss · Activity · Fix #86\nRepository: alex/app\nhttps://github.com/alex/app/commit/abc", AiReference.activity(event).text)
+        assertEquals("Boss · Activity\nRepository: alex/brain", AiReference.screen("Activity", "alex/brain").text)
     }
 
     @Test fun sharingTargetsOnlyTheChosenOfficialApp() {

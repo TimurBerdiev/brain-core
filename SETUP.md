@@ -35,10 +35,12 @@ Check, fix what you can, report the rest:
 | Check | Fix |
 |---|---|
 | `git --version` | Ask the owner to install git |
+| `git subtree -h` (prints usage) | Some Linux distributions ship it separately: offer to install their `git-subtree` package |
 | `python3 --version` | Ask the owner to install Python 3 |
-| `python3 -c "import yaml"` | Offer `pip install --user pyyaml` (needed by `sync-repos.sh`) |
+| `python3 -c "import yaml"` | Offer `python3 -m pip install --user pyyaml` (the scripts read the YAML files). If pip refuses with "externally-managed-environment", use the system package instead: `sudo apt install python3-yaml`, `brew install pyyaml`, or the distribution's equivalent |
 | `gh --version` | Ask the owner to install the [GitHub CLI](https://cli.github.com) |
 | `gh auth status` | Ask the owner to run `gh auth login` (scope `repo`); this needs their browser |
+| `gh config get git_protocol` | If it says `ssh` and `ssh -T git@github.com` doesn't greet the owner, offer `gh config set git_protocol https` and `gh auth setup-git`, so pushes go through `gh`'s login |
 | `git config user.name` / `user.email` | Ask for the values and set them globally, after a yes |
 
 Don't go on until all checks pass.
@@ -69,6 +71,8 @@ gh repo create <name> --private --source . --push
 ```
 
 Explain in one line why the repo is needed: its issues are the task queue, and cloud sessions clone the workspace from it.
+
+If the repo got created but the push failed (usually SSH without a key), don't create it again: switch `origin` to `https://github.com/<account>/<name>.git`, run `gh auth setup-git`, then `git push -u origin main`.
 
 ## Step 3: The owner's rules (`CLAUDE.md`)
 

@@ -44,7 +44,6 @@ internal class AiReference private constructor(val text: String) {
         )
         fun task(issue: Issue, homeRepo: String) = make("${issue.ref}: ${issue.title}", issue.repo.ifEmpty { homeRepo }, issue.url)
         fun screen(name: String, homeRepo: String) = make("Boss · $name", homeRepo)
-        fun activity(event: ActivityItem) = make("Boss · Activity · ${event.title}", event.repo, event.url)
     }
 }
 
