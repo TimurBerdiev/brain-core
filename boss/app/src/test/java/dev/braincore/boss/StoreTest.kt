@@ -49,44 +49,17 @@ class StoreTest {
         assertFalse(ctx.getSharedPreferences("boss", Context.MODE_PRIVATE).getBoolean("show_everyone", true))
     }
 
-    @Test fun overviewWatchSelectionAndCachesDoNotCrossAccountChanges() {
+    @Test fun overviewCachesDoNotCrossAccountChanges() {
         val prefs = ctx.getSharedPreferences("boss", Context.MODE_PRIVATE)
-        prefs.edit().putString("task_repos", """{"studio":"alex/studio"}""").commit()
-        assertEquals(setOf("alex/brain", "alex/studio"), Store.watchedRepos(ctx))
-        Store.watchRepos(ctx, setOf("alex/app"))
-        assertEquals(setOf("alex/app"), Store.watchedRepos(ctx))
-        prefs.edit().putString("activity", """[{"id":"1","repo":"alex/app","title":"Private change"}]""")
-            .putString("usage", "private snapshot").commit()
-        assertEquals(1, Store.activity(ctx).size)
+        prefs.edit().putString("usage", "private snapshot").putString("activity", "[]").commit()
+        assertEquals(1, Store.runsDays(ctx))
+        Store.setRunsDays(ctx, 3)
+        assertEquals(3, Store.runsDays(ctx))
         Store.save(ctx, "other/workspace", "different-token")
-        assertTrue(Store.activity(ctx).isEmpty())
         assertEquals("", Store.usage(ctx))
-        assertEquals(setOf("other/workspace"), Store.watchedRepos(ctx))
-    }
-
-    @Test fun activityPartialFailuresKeepSavedRowsWithoutBlockingOtherRepos() = runBlocking {
-        Store.watchRepos(ctx, setOf("r/one", "r/two"))
-        fun row(repo: String) = ActivityItem(repo, repo, "Saved change", "", java.time.Instant.ofEpochMilli(System.currentTimeMillis() - 1000).toString(), "", "Commit")
-        Store.syncActivity(ctx) { gh, _ -> listOf(row(gh.repo)) to emptyList() }
-        val (items, warning) = Store.syncActivity(ctx) { gh, _ ->
-            if (gh.repo == "r/one") throw GitHubHttpException(403, "Denied")
-            listOf(row(gh.repo).copy(title = "Fresh change")) to emptyList()
-        }
-        assertEquals(2, items.size)
-        assertEquals("Saved change", items.first { it.repo == "r/one" }.title)
-        assertEquals("Fresh change", items.first { it.repo == "r/two" }.title)
-        assertTrue(warning.contains("r/one"))
-        assertEquals(items, Store.activity(ctx))
-    }
-
-    @Test fun activityCannotPublishIntoNewAccountAfterConfigurationChanges() = runBlocking {
-        val result = runCatching { Store.syncActivity(ctx) { _, _ ->
-            Store.save(ctx, "other/home", "new-token")
-            emptyList<ActivityItem>() to emptyList<String>()
-        } }
-        assertTrue(result.exceptionOrNull() is CancellationException)
-        assertTrue(Store.activity(ctx).isEmpty())
-        assertEquals(0L, Store.activitySynced(ctx))
+        assertFalse(prefs.contains("activity"))
+        Store.setRunsDays(ctx, 5)
+        assertEquals(1, Store.runsDays(ctx))
     }
 
     @Test fun taskRepositoryCacheSupportsOldAndNewValues() {

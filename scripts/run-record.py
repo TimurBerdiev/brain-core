@@ -6,11 +6,14 @@
 
 Called by the workspace's run launcher at the start and the end of a run it was asked to record
 (format: core/boss/README.md, "Run records"). <run-dir> holds what the launcher wrote: `cmd`
-(NUL-separated argv), `started`, `timeout`, and at the end `exit`, `ended`, `stopped` (if stopped).
+(NUL-separated argv), `started`, `timeout`, `title` (optional), and at the end `exit`, `ended`, `stopped` (if stopped).
 Writes runs/<id>.json and the newest-first runs/index.json that the Boss app lists, and on finish,
 for a run that names the commit it tested, a commit status `agents/<kind>`. The agent's own verdict
 comes from <run-dir>/result.json ($RUN_RESULT); only its known fields are kept, trimmed, so a record
-never carries raw logs. Publishing problems are reported and never fail the run.
+never carries raw logs. A run for one task (AGENT_TASK_NUMBER in its environment, e.g. `81` or `app#81`, an
+issue of --repo) gets that task's title, and at the end its new status; without a `report` from the agent,
+the task's last comment written during the run (the agent's Log comment) is its report.
+Publishing problems are reported and never fail the run.
 """
 import argparse
 import base64
@@ -24,6 +27,7 @@ import sys
 
 BRANCH = "runs"
 INDEX_SIZE = 200
+REPORT_LIMIT = 2000
 RESULTS = {"passed", "failed", "blocked", "skipped"}
 CHECK_RESULTS = {"pass", "fail", "blocked", "skip"}
 COMMIT_STATE = {"passed": "success", "failed": "failure", "blocked": "error", "error": "error",
@@ -43,6 +47,16 @@ def read(run_dir, name):
 def text(value, limit):
     value = " ".join(str(value).split()) if value is not None else ""
     return value[:limit]
+
+
+def report_text(value, limit=REPORT_LIMIT):
+    """Markdown a person reads: line breaks kept, control characters and runs of blank lines dropped."""
+    if not value:
+        return ""
+    value = re.sub(r"<!--.*?-->", "", str(value).replace("\r\n", "\n"), flags=re.S)
+    value = re.sub(r"[^\S\n]+\n", "\n", re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", value))
+    value = re.sub(r"\n{3,}", "\n\n", value).strip()
+    return value if len(value) <= limit else value[:limit - 1].rstrip() + "…"
 
 
 def seconds(limit):
@@ -76,6 +90,10 @@ def clean_result(raw):
         out["status"] = raw["status"]
     if raw.get("summary"):
         out["summary"] = text(raw["summary"], 200)
+    if raw.get("title"):
+        out["title"] = text(raw["title"], 120)
+    if raw.get("report"):
+        out["report"] = report_text(raw["report"])
     target = raw.get("target")
     if isinstance(target, dict):
         t = {k: text(target[k], 80) for k in ("ref", "sha", "env") if target.get(k)}
@@ -130,6 +148,9 @@ def build_record(run_dir, repo, phase, host=None):
         rec["engine"] = engine
     if model:
         rec["model"] = model
+    for name, limit in (("task", 60), ("title", 120)):
+        if read(run_dir, name):
+            rec[name] = text(read(run_dir, name), limit)
     if phase == "finish":
         result = {}
         try:
@@ -146,7 +167,8 @@ def build_record(run_dir, repo, phase, host=None):
 
 
 def index_entry(rec):
-    keep = ("id", "kind", "status", "started", "ended", "deadline", "summary", "target", "engine")
+    keep = ("id", "kind", "status", "started", "ended", "deadline", "title", "task", "task_status", "summary",
+            "target", "engine")
     return {k: rec[k] for k in keep if k in rec}
 
 
@@ -201,6 +223,51 @@ def put_file(repo, path, data, message, sha):
     gh("PUT", f"repos/{repo}/contents/{path}", body)
 
 
+def task_number(ref):
+    m = re.fullmatch(r"(?:[\w.-]*#)?(\d+)", ref or "")
+    return m.group(1) if m else None
+
+
+def task_status(issue):
+    """The task's status after the run: done / dropped when closed, else its status label."""
+    if issue.get("state") == "closed":
+        return "dropped" if issue.get("state_reason") == "not_planned" else "done"
+    labels = [l.get("name", "") for l in issue.get("labels") or []]
+    for status in ("input-needed", "in-review", "on-hold", "backlog", "ready"):
+        if status in labels:
+            return "input-needed" if status == "in-review" else status
+    return "ready"
+
+
+def describe_task(run_dir, repo, ref):
+    """At start: remember the task's ref and title in the run dir, so both phases' records carry them."""
+    number = task_number(ref)
+    if not number:
+        return
+    (Path(run_dir) / "task").write_text(ref)
+    if not read(run_dir, "title"):
+        issue = gh("GET", f"repos/{repo}/issues/{number}")
+        (Path(run_dir) / "title").write_text(text(issue.get("title"), 120))
+
+
+def task_outcome(repo, rec):
+    """At the end of a task run: the task's new status, and its comment from the run window as the report."""
+    number = task_number(rec.get("task"))
+    if not number:
+        return
+    rec["task_status"] = task_status(gh("GET", f"repos/{repo}/issues/{number}"))
+    if rec.get("report"):
+        return
+    comments = gh("GET", f"repos/{repo}/issues/{number}/comments?since={rec['started']}&per_page=100") or []
+    mine = [c for c in comments if c.get("created_at", "") >= rec["started"]
+            and not c.get("body", "").lstrip().startswith(("<!-- answer", "<!-- question"))]
+    if mine:
+        rec["report"] = report_text(mine[-1].get("body"))
+        url = mine[-1].get("html_url", "")
+        if url.startswith("https://"):
+            rec["links"] = [{"label": "Task log", "url": url}] + (rec.get("links") or [])[:9]
+
+
 def publish(repo, rec):
     ensure_branch(repo)
     _, sha = get_file(repo, f"runs/{rec['id']}.json")
@@ -233,7 +300,18 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):
         sys.exit(f"bad repo: {args.repo}")
+    ref = os.environ.get("AGENT_TASK_NUMBER", "")
+    try:
+        if args.phase == "start" and ref:
+            describe_task(args.run_dir, args.repo, ref)
+    except RuntimeError as error:
+        print(f"run-record: task {ref}: {error}", file=sys.stderr)
     rec = build_record(args.run_dir, args.repo, args.phase)
+    try:
+        if args.phase == "finish":
+            task_outcome(args.repo, rec)
+    except RuntimeError as error:
+        print(f"run-record: task {rec.get('task')}: {error}", file=sys.stderr)
     try:
         publish(args.repo, rec)
         if args.phase == "finish":

@@ -78,55 +78,6 @@ object Store {
             .remove("sync_problem").remove("refreshing")
             .remove("activity").remove("activity_synced").remove("activity_candidates").remove("activity_watched").remove("usage").apply()
 
-    internal fun activity(ctx: Context): List<ActivityItem> = runCatching {
-        JSONArray(prefs(ctx).getString("activity", "[]")).objects().map(ActivityItem::read)
-    }.getOrDefault(emptyList())
-
-    internal fun activitySynced(ctx: Context) = prefs(ctx).getLong("activity_synced", 0)
-    internal fun watchedRepos(ctx: Context): Set<String> = prefs(ctx).getStringSet("activity_watched", null)?.toSet()
-        ?: (listOf(repo(ctx)) + taskRepos(ctx).map { it.fullName }).toSet()
-    internal fun watchRepos(ctx: Context, repos: Set<String>) { prefs(ctx).edit().putStringSet("activity_watched", repos).apply() }
-    internal fun activityCandidates(ctx: Context): List<String> =
-        (prefs(ctx).getStringSet("activity_candidates", emptySet()).orEmpty() + watchedRepos(ctx)).sorted()
-    internal suspend fun refreshActivityCandidates(ctx: Context): List<String> {
-        val repos = (activityReposOf(github(ctx).file("repos.yaml").text) + repo(ctx)).distinct().sorted()
-        prefs(ctx).edit().putStringSet("activity_candidates", repos.toSet()).apply()
-        return repos
-    }
-
-    private val activityMutex = Mutex()
-    internal suspend fun syncActivity(
-        ctx: Context,
-        fetch: suspend (GitHub, String) -> Pair<List<ActivityItem>, List<String>> = { gh, since -> gh.activity(since) },
-    ): Pair<List<ActivityItem>, String> = activityMutex.withLock {
-        val config = repo(ctx) to token(ctx)
-        val watched = watchedRepos(ctx)
-        val now = System.currentTimeMillis()
-        val since = java.time.Instant.ofEpochMilli(now - 72 * 3_600_000L).toString()
-        val items = mutableListOf<ActivityItem>()
-        val warnings = mutableListOf<String>()
-        for (repo in watched.sorted()) {
-            try {
-                val (fresh, notes) = fetch(github(ctx, repo), since)
-                items += fresh
-                if (notes.any { it.startsWith("$repo task events:") }) {
-                    items += activity(ctx).filter { it.repo == repo && it.kind != "Commit" }
-                }
-                warnings += notes
-            } catch (e: CancellationException) { throw e
-            } catch (e: Exception) {
-                items += activity(ctx).filter { it.repo == repo }
-                warnings += "$repo: ${describe(e)} (saved activity, may be out of date)"
-            }
-        }
-        if (config != (repo(ctx) to token(ctx)) || watched != watchedRepos(ctx)) throw CancellationException("Activity configuration changed")
-        val completedAt = System.currentTimeMillis()
-        val sorted = activitySince(items, 72, completedAt)
-        prefs(ctx).edit().putString("activity", JSONArray(sorted.map { it.json() }).toString())
-            .putLong("activity_synced", completedAt).apply()
-        sorted to warnings.joinToString("\n")
-    }
-
     internal fun usage(ctx: Context): String = prefs(ctx).getString("usage", "").orEmpty()
     internal suspend fun syncUsage(ctx: Context): String {
         val config = repo(ctx) to token(ctx)
@@ -160,7 +111,11 @@ object Store {
         return merged to warnings.joinToString("\n")
     }
 
-    /** One run's full record (checks, links, issues). */
+    /** The period the Runs tab sums up, in days (1, 3 or 7). */
+    internal fun runsDays(ctx: Context): Int = prefs(ctx).getInt("runs_days", 1).takeIf { it in RUN_PERIODS } ?: 1
+    internal fun setRunsDays(ctx: Context, days: Int) { prefs(ctx).edit().putInt("runs_days", days).apply() }
+
+    /** One run's full record (report, checks, links, issues). */
     internal suspend fun runDetail(ctx: Context, run: RunEntry): RunEntry {
         require(Regex("[a-z0-9-]+").matches(run.id)) { "Unexpected run id" }
         return readRun(JSONObject(github(ctx, run.repo).file("runs/${run.id}.json", RUNS_BRANCH).text), run.repo)

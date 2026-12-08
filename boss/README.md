@@ -2,25 +2,22 @@
 
 Android app and home-screen widget for your Brain's task queue: GitHub issues with status labels in your Brain repo and its task repos ([MANUAL.md](../MANUAL.md), "Tasks"). Answer decision cards, change statuses and watch your agents from the phone. No server: the app talks to the GitHub REST API with your own token.
 
-- **Tabs:** Tasks keeps the queue and decision cards; Activity shows recent changes; Runs lists agent runs like CI builds; Usage shows agent subscription limits.
+- **Tabs:** Tasks keeps the queue and decision cards; Activity shows what your agents did; Usage shows agent subscription limits.
 - **Ask AI:** Tasks, task details, Activity and Usage offer Claude / ChatGPT. The chooser previews a short
   task or screen reference (title, repository and GitHub source link when available). It shares text to the
   selected official Android app. If sharing is unavailable, Boss copies the reference and opens that app,
   or its official website if the app cannot open. Paste it there and choose what to ask. Boss never sends
   a prompt automatically; issue bodies, logs, usage measurements and credentials stay out of the handoff.
-- **Activity:** rolling Last hour / 24 hours / 3 days views combine default-branch commits, task and pull-request events,
-  comments, and agent-claim pushes. Every row names its repository and links to GitHub. Author/coauthor names are shown
-  only when supplied by GitHub; an account name alone does not prove which engine did the work.
-  Edit the watched repositories in Activity (candidates come from `repos.yaml`; the token must cover each selected repo).
-  The default is home plus task repos. Activity has its own saved cache; unavailable repos keep their saved entries with a warning.
-  GitHub task events may be delayed and are capped at 300 per repo; commit loading is capped at 1,000 in three days.
-- **Runs:** agent runs (a nightly release, a test run, ...) newest first, from `runs/index.json` on the `runs` branch
-  of home and every task repo (format below, "Run records").
-  Each row: repo, kind, when, status (Running, Passed, Failed, Blocked, Nothing to do, Error, Timed out, Stopped), what it tested
-  (tag or commit, environment), its one-line summary and how long it took. A run still running ten minutes past its deadline shows as
-  Lost. Tap a run to load its record: one line per check (✓ / ✗ / ! blocked / – skipped) with the deciding number, filed issues, and links
-  to the log entry, the evidence and the record itself. A repo without a `runs` branch simply has no runs; one that fails to load keeps
-  its saved runs with a warning. Same Contents permission as Usage; nothing is written.
+- **Activity:** every agent run (developer, product manager, release, test run, ...), newest first, from `runs/index.json`
+  on the `runs` branch of home and every task repo (format below, "Run records"). On top, a summary of the chosen period
+  (24 h / 3 days / 7 days, saved): runs per kind, agent time, tasks worked on, how many got done and how many now wait on you,
+  and failed or lost runs. Each row: repo, kind and task number, when; what it was about (the task's title); status (Running,
+  Passed, Failed, Blocked, Nothing to do, Finished, Error, Timed out, Stopped) with the task's status after the run; its one-line
+  summary and how long it took. A run still running ten minutes past its deadline shows as Lost. Tap a run for its report: what
+  the agent did (markdown), one line per check (✓ / ✗ / ! blocked / – skipped) with the deciding number, filed issues, and links
+  to the task log, the evidence and the record itself. Runs recorded before records carried a title show the task's title
+  from the tasks Boss has. A repo without a `runs` branch simply has no runs; one that fails to load keeps its saved runs with
+  a warning. Same Contents permission as Usage; nothing is written.
 - **Usage:** Antigravity / Claude Code / Codex cards read a sanitized `usage.json` from the home repo's `agent-state` branch
   (format below) with the same Contents permission. Something on your agent machine writes it (a scheduled collector);
   Refresh in the app re-reads that snapshot and never polls providers from the phone. Each window shows the remaining
@@ -98,17 +95,23 @@ Besides the task system itself (labels, `Waiting on:` / `Check after:` lines, ca
 ### Run records
 
 `runs/index.json` on the `runs` branch of any task repo, newest first, and one `runs/<id>.json` per run with the same
-fields plus `checks`, `links` and `issues`. The agents own that branch; nobody builds on it.
+fields plus `report`, `checks`, `links` and `issues`. The agents own that branch; nobody builds on it.
 
 ```json
 {"v": 1, "runs": [{"id": "release-20261122-024000-ab12", "kind": "release", "status": "passed",
   "started": "2026-11-22T02:40:00Z", "ended": "2026-11-22T03:31:00Z", "deadline": "2026-11-22T06:40:00Z",
+  "title": "what the run was about", "task": "site#90", "task_status": "done",
   "summary": "one line a person reads in the list", "engine": "codex",
   "target": {"ref": "v1.4", "sha": "<40-char sha>", "env": "staging"},
   "checks": [{"name": "export", "result": "pass", "note": "the deciding number"}],
   "links": [{"label": "Log", "url": "https://..."}], "issues": ["site#90"]}]}
 ```
 
+In `runs/<id>.json` only: `"report": "what the agent did, in markdown (up to 2,000 characters)"`.
+
+- `title`, `task`, `task_status`, `report` are optional. `task` is the task a developer run worked on (`81` or
+  `<repo>#81`), `task_status` its status after the run: `done`, `dropped`, `input-needed`, `on-hold`, `backlog` or `ready`.
+  A kind ending in a number (`dev-81`) names that task too.
 - `id`: lowercase letters, digits and dashes. `status`: `running`, `passed`, `failed`, `blocked`, `skipped`, `done`,
   `error`, `timeout` or `stopped`; a `running` run ten minutes past its `deadline` shows as lost.
 - Check `result`: `pass`, `fail`, `blocked` or `skip`. Only `https://` links are shown.

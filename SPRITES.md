@@ -6,7 +6,7 @@ Run your agents around the clock on [Sprites](https://sprites.dev) (small persis
 
 | Piece | What it does |
 |---|---|
-| `scripts/sprite-run.sh` | Launch long work detached on a Sprite with keep-awake, a time limit and locks (`--lock lane`: one agent per Sprite); status, log, stop; `--record` publishes the run for the Boss app's Runs tab |
+| `scripts/sprite-run.sh` | Launch long work detached on a Sprite with keep-awake, a time limit and locks (`--lock lane`: one agent per Sprite); status, log, stop; `--record` publishes the run for the Boss app's Activity tab |
 | `scripts/sprite-agent.py` | Give every agent run its own clones (workspace + `repos.yaml` entries) and a private run dir, so parallel agents never share a checkout |
 | `scripts/orchestrator.sh` | The orchestrator's lease (one at a time), its log, and a one-call look at a lane (`state`, `lane`) |
 | `scripts/lane-clone.sh` | Copy the home lane's setup (CLIs, logins, browsers, apt packages) onto a new Sprite through an encrypted tarball in a bucket; `check` smoke-tests a lane |
