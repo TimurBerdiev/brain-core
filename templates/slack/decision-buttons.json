@@ -1,0 +1,58 @@
+{
+  "text": "Decision needed · FAC-042 (P2): Who should see the review queue first? Waiting on Alex. A: Pilot group. B: All reviewers. Recommendation: A, because the queue has not been tested with real requests. Reply A, B or Ask: followed by a question. <https://tracker.example/tasks/FAC-042|Open FAC-042>",
+  "blocks": [
+    {
+      "type": "header",
+      "text": {"type": "plain_text", "text": "Decision needed · FAC-042 (P2)"}
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Who should see the review queue first?*\nTask: <https://tracker.example/tasks/FAC-042|Add a review queue> · Waiting on Alex",
+        "verbatim": true
+      }
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Recommendation:* A — Pilot group\n*Why:* The queue has not been tested with real requests.",
+        "verbatim": true
+      }
+    },
+    {"type": "divider"},
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": {"type": "plain_text", "text": "A · Pilot group"},
+          "action_id": "factory_decision_a",
+          "value": "FAC-042:d-017:v1:A",
+          "style": "primary"
+        },
+        {
+          "type": "button",
+          "text": {"type": "plain_text", "text": "B · All reviewers"},
+          "action_id": "factory_decision_b",
+          "value": "FAC-042:d-017:v1:B"
+        },
+        {
+          "type": "button",
+          "text": {"type": "plain_text", "text": "Ask"},
+          "action_id": "factory_decision_ask",
+          "value": "FAC-042:d-017:v1:ASK"
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "text": {"type": "mrkdwn", "text": "*Or reply in thread:* `A`, `B` or `Ask:` followed by a question.", "verbatim": true}
+    },
+    {
+      "type": "context",
+      "elements": [{"type": "mrkdwn", "text": "Decision pending · <https://tracker.example/tasks/FAC-042|Open FAC-042 in the tracker>", "verbatim": true}]
+    }
+  ]
+}
