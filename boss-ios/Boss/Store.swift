@@ -100,9 +100,12 @@ final class AppModel: ObservableObject {
     }
 
     func save(repo: String, token: String) {
+        let normalizedRepo = repo.trimmed.replacing(/^https:\/\/github\.com\//, with: "").replacing(/\.git$|\/$/, with: "")
+        let normalizedToken = token.trimmed
+        guard demo || self.repo.caseInsensitiveCompare(normalizedRepo) != .orderedSame || self.token != normalizedToken else { return }
         resetWorkspace()
-        self.repo = repo.trimmed.replacing(/^https:\/\/github\.com\//, with: "").replacing(/\.git$|\/$/, with: "")
-        self.token = token.trimmed
+        self.repo = normalizedRepo
+        self.token = normalizedToken
         demo = false
         defaults.set(self.repo, forKey: "repo")
         defaults.set(false, forKey: "demo")

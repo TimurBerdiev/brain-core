@@ -63,6 +63,31 @@ final class InboxTests: XCTestCase {
     }
 
     @MainActor
+    func testSavingUnchangedCredentialsKeepsWorkspaceAndReminders() throws {
+        let suite = "boss-save-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(defaults: defaults)
+        model.save(repo: "Team/Home", token: "fixture-token")
+        model.issues = [issue]
+        defaults.set(true, forKey: "dailyReminder")
+        defaults.set(true, forKey: "newDecisionAlerts")
+        defaults.set(455, forKey: "reminderMinutes")
+
+        model.save(repo: " https://github.com/team/home.git ", token: " fixture-token ")
+        XCTAssertEqual(model.issues.map(\.key), [issue.key])
+        XCTAssertTrue(defaults.bool(forKey: "dailyReminder"))
+        XCTAssertTrue(defaults.bool(forKey: "newDecisionAlerts"))
+        XCTAssertEqual(defaults.integer(forKey: "reminderMinutes"), 455)
+
+        model.save(repo: "Team/Home", token: "different-token")
+        XCTAssertTrue(model.issues.isEmpty)
+        for key in ["dailyReminder", "newDecisionAlerts", "reminderMinutes"] {
+            XCTAssertNil(defaults.object(forKey: key))
+        }
+    }
+
+    @MainActor
     func testSignOutClearsWorkspaceCache() throws {
         let suite = "boss-signout-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
