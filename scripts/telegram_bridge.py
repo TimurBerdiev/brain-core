@@ -140,6 +140,22 @@ class GitHub:
                     and (event.get("label") or {}).get("name") in WAITING_LABELS and event.get("created_at")),
                    default=issue.get("updated_at") or "")
 
+    def waiting_cycle(self, number):
+        labels = set()
+        cycle = None
+        for event in self.pages(f"/{number}/events"):
+            kind = event["event"]
+            label = (event.get("label") or {}).get("name")
+            if kind == "reopened" and labels:
+                cycle = event["id"]
+            elif kind == "labeled" and label in WAITING_LABELS:
+                if not labels:
+                    cycle = event["id"]
+                labels.add(label)
+            elif kind == "unlabeled":
+                labels.discard(label)
+        return cycle
+
     def detail(self, number):
         try:
             issue = self.api(f"/{number}")
@@ -195,12 +211,12 @@ def decision(issue, comments):
             "options": [], "generation": None}
 
 
-def notification_generation(issue, comments, card):
+def notification_generation(github, issue, comments, card):
     if card["generation"]:
         return card["generation"]
     latest = next((comment["id"] for comment in reversed(comments)
                    if slack_bridge.comment_kind(comment.get("body")) != "log"), None)
-    plain = json.dumps([task.field(issue, "Waiting on"), latest])
+    plain = json.dumps([card["question"], latest, github.waiting_cycle(issue["number"])])
     return hashlib.sha256(f"plain:{plain}".encode()).hexdigest()
 
 
@@ -414,7 +430,7 @@ class Inbox:
             self.edit(message, "This decision is no longer waiting.", [self.back(message)])
             return
         card = decision(issue, comments)
-        if expected is not None and notification_generation(issue, comments, card) != expected:
+        if expected is not None and notification_generation(self.github, issue, comments, card) != expected:
             self.edit(message, "This decision has changed. Reload the inbox.", [self.back(message)])
             return
         self.render_card(message, number, card)
@@ -604,7 +620,7 @@ class Notifications:
             for issue in issues:
                 number = issue["number"]
                 comments = list(self.github.pages(f"/{number}/comments"))
-                generation = notification_generation(issue, comments, decision(issue, comments))
+                generation = notification_generation(self.github, issue, comments, decision(issue, comments))
                 item = f"{number}:{generation}"
                 phase = "done" if self.mirrored(item, comments) else ("queued" if baselined else "baseline")
                 alerts.append((self.scope, item, number, phase))
@@ -615,7 +631,7 @@ class Notifications:
         issue, comments = self.github.detail(number)
         if issue and self.github.pending(issue):
             card = decision(issue, comments)
-            if item == f"{number}:{notification_generation(issue, comments, card)}":
+            if item == f"{number}:{notification_generation(self.github, issue, comments, card)}":
                 return card, comments
         return None, comments
 

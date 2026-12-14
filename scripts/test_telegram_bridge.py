@@ -453,6 +453,44 @@ class NotificationTests(unittest.TestCase):
         self.advance()
         self.assertEqual(len(self.sends()), 2)
 
+    def test_same_plain_question_after_new_waiting_cycle_alerts_without_observing_ready(self):
+        self.gh.comments[12] = []
+        self.gh.events[12] = [{"id": 1, "event": "labeled", "label": {"name": "in-review"}}]
+        self.gh.issues[12]["labels"] = [{"name": "in-review"}]
+        self.drain()
+        self.gh.events[12].extend([
+            {"id": 2, "event": "labeled", "label": {"name": "input-needed"}},
+            {"id": 3, "event": "unlabeled", "label": {"name": "in-review"}},
+        ])
+        self.gh.issues[12]["labels"] = [{"name": "input-needed"}]
+        self.advance()
+        self.assertEqual(self.sends(), [])
+
+        self.gh.events[12].extend([
+            {"id": 4, "event": "unlabeled", "label": {"name": "input-needed"}},
+            {"id": 5, "event": "labeled", "label": {"name": "input-needed"}},
+        ])
+        self.advance()
+        self.assertEqual(len(self.sends()), 1)
+        self.restart()
+        self.drain()
+        self.assertEqual(len(self.sends()), 1)
+
+    def test_title_change_alerts_only_when_title_supplies_the_plain_question(self):
+        self.gh.comments[12] = []
+        self.drain()
+        self.gh.issues[12]["title"] = "Title an explicit question does not use"
+        self.advance()
+        self.assertEqual(self.sends(), [])
+        self.gh.issues[12]["body"] = ""
+        self.advance()
+        previous, message = self.tg.button("Open decision"), self.tg.message
+        self.gh.issues[12]["title"] = "A new title-derived question?"
+        self.advance()
+        self.assertEqual(len(self.sends()), 2)
+        self.inbox.process(1, {"callback": "open", "data": previous, "message": message}, None)
+        self.assertIn("decision has changed", self.tg.display["text"])
+
     def test_full_push_reuses_card_actions_and_rejects_answer_after_external_change(self):
         self.restart(TELEGRAM_ALERTS="full")
         self.drain()
