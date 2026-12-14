@@ -90,9 +90,11 @@ Europe/Vienna calendar day, persisted on the volume. Commands and hold-reason
 replies are not relayed and do not count against the cap.
 
 The bridge forwards only non-command text from the paired private user and chat,
-framed as untrusted data. The Chief of Staff returns one private reply within
+framed as untrusted data. Messages over 1,500 characters are rejected, not
+forwarded. The Chief of Staff returns one private reply within
 24 hours via `POST /cos/reply`, with JSON `{"relay_id":"…","text":"…"}` and
-`Authorization: Bearer $TELEGRAM_COS_REPLY_TOKEN`. The destination is fixed by
+`Authorization: Bearer $TELEGRAM_COS_REPLY_TOKEN`. Reply text over 1,800
+characters gets HTTP 422 with a request to shorten it. The destination is fixed by
 the original message; callers cannot supply it. Accepted replies retry until
 Telegram confirms delivery; a transport timeout after a successful send can
 result in a duplicate. A retry after an unconfirmed Devin request can also

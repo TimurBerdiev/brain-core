@@ -267,6 +267,20 @@ class InboxTests(unittest.TestCase):
         self.assertNotIn("r" * 32, payload["message"])
         self.assertEqual(json.loads(lines[1])["text"], "Check my Brain")
 
+    def test_private_relay_rejects_oversized_text_without_using_budget(self):
+        self.enable_relay(limit=1)
+        self.deliver(self.private_text("x" * 1501))
+        self.assertIn("Message too long; not sent", self.tg.display["text"])
+        self.relay_request.assert_not_called()
+        self.deliver(self.private_text("x" * 1500))
+        data = json.loads(self.relay_request.call_args.args[2]["message"].splitlines()[1])
+        self.assertEqual(len(data["text"]), 1500)
+        self.assertEqual(self.inbox.receive_relay_reply({"relay_id": data["relay_id"], "text": "y" * 1801}), 422)
+        self.assertFalse(self.inbox.run_next())
+        self.assertEqual(self.inbox.receive_relay_reply({"relay_id": data["relay_id"], "text": "y" * 1800}), 202)
+        self.assertTrue(self.inbox.run_next())
+        self.assertEqual(len(self.tg.display["text"]), 1800)
+
     def test_private_relay_cap_survives_restart_and_resets_by_day(self):
         self.enable_relay(limit=1)
         self.deliver(self.private_text("first"))
@@ -1067,11 +1081,12 @@ class WebhookTests(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
 
-            def post(path, body, headers):
+            def post(path, body, headers, read_body=False):
                 conn = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
                 try:
                     conn.request("POST", path, body, headers)
-                    return conn.getresponse().status
+                    response = conn.getresponse()
+                    return (response.status, response.read()) if read_body else response.status
                 finally:
                     conn.close()
 
@@ -1084,6 +1099,9 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(post("/cos/reply", b'{"relay_id":"test","text":"reply"}', auth), 202)
                 inbox.receive_relay_reply.assert_called_once_with({"relay_id": "test", "text": "reply"})
                 inbox.receive.assert_not_called()
+                inbox.receive_relay_reply.return_value = 422
+                self.assertEqual(post("/cos/reply", b"{}", auth, read_body=True),
+                                 (422, b"Reply text is too long; use at most 1800 characters."))
             finally:
                 server.shutdown()
                 thread.join()

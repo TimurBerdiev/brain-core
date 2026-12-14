@@ -27,6 +27,8 @@ import task
 
 WEBHOOK_PATH = "/telegram"
 RELAY_REPLY_PATH = "/cos/reply"
+MAX_RELAY_TEXT = 1500
+MAX_RELAY_REPLY_TEXT = 1800
 PAGE_SIZE = 5
 ACTION_TTL = 24 * 60 * 60
 MAX_UPDATE_BYTES = 64 * 1024
@@ -204,10 +206,10 @@ class Telegram:
         return data["result"]
 
 
-def relay_text(value, limit):
+def relay_text(value):
     if not isinstance(value, str):
         return ""
-    return "".join(ch for ch in value if ch == "\n" or not unicodedata.category(ch).startswith("C"))[:limit].strip()
+    return "".join(ch for ch in value if ch == "\n" or not unicodedata.category(ch).startswith("C")).strip()
 
 
 class PrivateRelay:
@@ -515,8 +517,11 @@ class Inbox:
                 if type(prompt) is int and isinstance(text, str) and self.hold_prompt(prompt, now):
                     event = {"hold_prompt": prompt, "reason": text.strip()[:501]}
                 elif (self.relay and not sender.get("is_bot") and type(message.get("message_id")) is int
-                      and message["message_id"] > 0 and (text := relay_text(text, 1500)) and not text.startswith("/")):
-                    event = {"relay_text": text, "message": message["message_id"], "scope": self.relay_scope}
+                      and message["message_id"] > 0 and (clean := relay_text(text)) and not clean.startswith("/")):
+                    if len(text) > MAX_RELAY_TEXT:
+                        event = {"relay_too_long": True, "scope": self.relay_scope}
+                    else:
+                        event = {"relay_text": clean, "message": message["message_id"], "scope": self.relay_scope}
                 else:
                     return 200
         else:
@@ -527,8 +532,13 @@ class Inbox:
     def receive_relay_reply(self, body):
         if not isinstance(body, dict):
             return 400
-        relay_id, text = body.get("relay_id"), relay_text(body.get("text"), 1800)
-        if not isinstance(relay_id, str) or not re.fullmatch(r"[a-f0-9]{24}", relay_id) or not text:
+        relay_id, text = body.get("relay_id"), body.get("text")
+        if not isinstance(relay_id, str) or not re.fullmatch(r"[a-f0-9]{24}", relay_id) or not isinstance(text, str):
+            return 400
+        if len(text) > MAX_RELAY_REPLY_TEXT:
+            return 422
+        text = relay_text(text)
+        if not text:
             return 400
         return self.store.enqueue_relay_reply(self.relay_scope, relay_id, text, int(self.clock()))
 
@@ -832,6 +842,10 @@ class Inbox:
         if "relay_text" in event:
             self.forward_relay(update_id, event, message)
             return
+        if event.get("relay_too_long"):
+            if self.relay and event["scope"] == self.relay_scope:
+                self.send_once(update_id, message, f"Message too long; not sent. Use at most {MAX_RELAY_TEXT} characters.")
+            return
         if "callback" not in event:
             tasks_command = event.get("command") == "tasks"
             text = "Loading Brain tasks…" if tasks_command else "Loading Brain inbox…"
@@ -868,6 +882,8 @@ class Inbox:
                 self.edit(card_message, f"Recorded: {shorten(action['choice'], 300)} · #{action['number']} is ready.", [])
 
     def failure_notice(self, event, update_id, error):
+        if event.get("relay_too_long"):
+            return
         if "relay_text" in event:
             self.telegram.call("sendMessage", chat_id=self.chat,
                                text="Could not confirm delivery to your Chief of Staff. Try again later if needed.")
@@ -1133,9 +1149,15 @@ def handler_for(inbox, secret, relay=None):
                         status = 400
                     except sqlite3.Error:
                         status = 503
+            error_body = (f"Reply text is too long; use at most {MAX_RELAY_REPLY_TEXT} characters.".encode()
+                          if reply and status == 422 else b"")
             self.send_response(status)
-            self.send_header("Content-Length", "0")
+            if error_body:
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(error_body)))
             self.end_headers()
+            if error_body:
+                self.wfile.write(error_body)
 
     return Handler
 
