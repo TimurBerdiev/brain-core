@@ -1,0 +1,36 @@
+app = "brain-telegram-group"
+primary_region = "fra"
+kill_signal = "SIGINT"
+kill_timeout = 30
+
+[build]
+  dockerfile = "Dockerfile"
+  ignorefile = "Dockerfile.dockerignore"
+
+[deploy]
+  strategy = "immediate"
+
+[env]
+  TGROUP_GITHUB_REPO = "TimurBerdiev/brain-shared"
+  TGROUP_STATE_DB = "/data/group.sqlite3"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = "off"
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+
+[[mounts]]
+  source = "telegram_group_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

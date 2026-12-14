@@ -68,6 +68,9 @@ The Slack caller posts `live_card.message` from `create` and records its timesta
 
 ## Telegram decision inbox
 
+For a separate, allowlisted group bot with its own shared repository, see the
+[Shared Telegram Brain runbook](deploy/telegram-group/README.md).
+
 Send `/inbox` to your private bot, open a pending decision, and tap an option. The bot records the answer on the GitHub issue, moves it to `ready` for your usual worker, and replaces the buttons with a receipt. Plain questions, notes and Ask go through the GitHub link.
 
 Send `/tasks` to browse open tasks in **Ready**, **On hold**, or **Backlog**, ordered by priority. Open a task to move it, set its priority, or view it in GitHub. To put a task on hold, reply to the bot's prompt with the condition it is waiting on. Changes are saved to GitHub and shown on the original task card. Waiting decisions stay in `/inbox`. If an issue changed since you opened it, review the refreshed card before trying again.

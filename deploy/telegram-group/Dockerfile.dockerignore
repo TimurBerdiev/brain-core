@@ -1,0 +1,7 @@
+**
+!scripts/
+scripts/*
+!scripts/telegram_group_bridge.py
+!scripts/telegram_bridge.py
+!scripts/slack_bridge.py
+!scripts/task.py
