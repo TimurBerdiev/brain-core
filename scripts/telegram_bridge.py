@@ -526,6 +526,8 @@ class Inbox:
     def task_patch(self, issue, action, reason):
         labels = task.labels(issue)
         value = action["value"]
+        if action["view"] == "task-priority":
+            return {"labels": sorted((labels - set(TASK_PRIORITIES)) | {value})}
         body = re.sub(r"(?m)^(Waiting on|Check after):[^\r\n]*(?:\r?\n|$)", "", issue.get("body") or "").lstrip("\n")
         if reason:
             body = f"Waiting on: {reason}\n\n{body}"
@@ -537,46 +539,6 @@ class Inbox:
     def task_changed(self, message, issue, status):
         self.render_task(message, issue, status, "Task changed on GitHub. Review it before trying again.")
 
-    def abort_priority_change(self, message, issue, action, step):
-        if step.get("added") and self.github.manageable(issue):
-            value = action["value"]
-            priorities = task.labels(issue) & set(TASK_PRIORITIES)
-            if value in priorities and priorities - {value}:
-                number = action["number"]
-                self.github.api(f"/{number}/labels/{value}", "DELETE")
-                issue = self.github.issue(number)
-        self.task_changed(message, issue, action["status"])
-
-    def change_task_priority(self, update_id, event, message, action, issue):
-        status, number, value = action["status"], action["number"], action["value"]
-        step = event.get("priority_step", {"before": action["version"]})
-        if task_version(issue, include_timestamp=False) != step.get("after") and task_version(issue) != step["before"]:
-            self.abort_priority_change(message, issue, action, step)
-            return
-        while self.github.manageable(issue):
-            labels = task.labels(issue)
-            priorities = labels & set(TASK_PRIORITIES)
-            if priorities == {value}:
-                self.render_task(message, issue, status, f"Priority set to {value.upper()}.")
-                return
-            if value not in priorities:
-                path, method, payload = f"/{number}/labels", "POST", {"labels": [value]}
-                expected = labels | {value}
-            else:
-                old = min(priorities - {value})
-                path, method, payload = f"/{number}/labels/{old}", "DELETE", None
-                expected = labels - {old}
-            after = task_version(issue, {"labels": expected}, include_timestamp=False)
-            step = {"before": task_version(issue), "after": after,
-                    "added": step.get("added", False) or method == "POST"}
-            event["priority_step"] = step
-            self.store.save_event(update_id, event)
-            self.github.api(path, method, payload)
-            issue = self.github.issue(number)
-            if not self.github.manageable(issue) or task_version(issue, include_timestamp=False) != after:
-                self.abort_priority_change(message, issue, action, step)
-                return
-
     def manage_task(self, update_id, event, message, action, prompt_message=None, reason=None):
         status = action["status"]
         number = action["number"]
@@ -584,17 +546,16 @@ class Inbox:
         if not self.github.manageable(issue):
             self.render_task(message, issue, status)
             return
-        if action["view"] == "task-priority":
-            self.change_task_priority(update_id, event, message, action, issue)
-            return
-        notice = f"Moved to {TASK_STATUSES[action['value']]}."
+        value = action["value"]
+        is_priority = action["view"] == "task-priority"
+        notice = f"Priority set to {value.upper()}." if is_priority else f"Moved to {TASK_STATUSES[value]}."
         if event.get("task_result") == task_version(issue, include_timestamp=False):
             self.render_task(message, issue, status, notice)
             return
         if task_version(issue) != action["version"]:
             self.task_changed(message, issue, status)
             return
-        if action["view"] == "task-status" and action["value"] == "on-hold" and reason is None:
+        if not is_priority and value == "on-hold" and reason is None:
             prompt = self.send_once(update_id, prompt_message, f"Reply to this message with a one-line reason to put #{number} on hold.",
                                     reply_markup={"force_reply": True, "input_field_placeholder": "What is the task waiting on?"})
             if prompt is not None:

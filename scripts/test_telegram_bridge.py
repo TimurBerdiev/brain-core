@@ -37,7 +37,6 @@ class FakeGitHub:
         self.events = {}
         self.requests = []
         self.fail_patch = False
-        self.after_label = None
         self.fail_post = None
         self.fail_list = False
         self.after_post = None
@@ -73,17 +72,6 @@ class FakeGitHub:
                     raise bridge.RemoteError()
                 return deepcopy(self.comments[number][-1])
             return deepcopy(self.comments.get(number, [])[(page - 1) * 100:page * 100])
-        if path[1:2] == ["labels"]:
-            labels = task.labels(self.issues[number])
-            if method == "POST":
-                labels.update(payload["labels"])
-            else:
-                assert method == "DELETE"
-                labels.remove(path[2])
-            self.issues[number]["labels"] = [{"name": name} for name in sorted(labels)]
-            if self.after_label:
-                self.after_label(method)
-            return deepcopy(self.issues[number]["labels"])
         if method == "PATCH":
             fail, self.fail_patch = self.fail_patch, False
             if fail and fail != "after":
@@ -521,30 +509,39 @@ class TaskTests(unittest.TestCase):
         self.tap("P2")
         self.tap("P1")
         self.assertEqual(task.labels(issue), {"ready", "p1", "ws:test"})
-        self.assertTrue(all(path[1] == "labels" for method, path, _ in self.gh.requests if method != "GET"))
+        writes = [(method, payload) for method, _, payload in self.gh.requests if method != "GET"]
+        self.assertEqual(writes, [("PATCH", {"labels": [p, "ready", "ws:test"]}) for p in ("p3", "p2", "p1")])
 
     def test_priority_stops_on_concurrent_change_without_removing_new_label(self):
         self.open_task()
         issue = self.gh.issues[25]
-        self.gh.after_label = lambda method: issue["labels"].append({"name": "p2"}) if method == "POST" else None
+        issue["labels"].append({"name": "p2"})
         self.tap("P3")
         self.assertEqual(task.labels(issue), {"ready", "p1", "p2", "ws:test"})
         self.assertIn("Task changed on GitHub", self.tg.display["text"])
-        self.assertEqual([path[-1] for method, path, _ in self.gh.requests if method == "DELETE"], ["p3"])
+        self.assertEqual({method for method, *_ in self.gh.requests}, {"GET"})
 
-    def test_priority_rolls_back_added_label_if_description_changed(self):
+    def test_priority_does_not_roll_back_label_added_by_another_client(self):
         self.open_task()
         issue = self.gh.issues[25]
         edited_body = "Updated description from GitHub."
-        self.gh.after_label = lambda method: issue.update(body=edited_body) if method == "POST" else None
-        self.tap("P3")
-        self.assertEqual(task.labels(issue), {"ready", "p1", "ws:test"})
-        self.assertEqual(issue["body"], edited_body)
-        self.assertIn("Task changed on GitHub", self.tg.display["text"])
+        original_request = self.inbox.github.request
 
-    def test_priority_resumes_after_applied_label_add_with_lost_response(self):
+        def edit_before_write(url, method, payload, headers):
+            if method in ("POST", "PATCH"):
+                issue["labels"].append({"name": "p3"})
+                issue["body"] = edited_body
+            return original_request(url, method, payload, headers)
+
+        self.inbox.github.request = edit_before_write
+        self.tap("P3")
+        self.assertEqual(task.labels(issue), {"ready", "p3", "ws:test"})
+        self.assertEqual(issue["body"], edited_body)
+        self.assertEqual([method for method, *_ in self.gh.requests if method != "GET"], ["PATCH"])
+
+    def test_priority_reconciles_applied_patch_with_lost_response(self):
         self.open_task()
-        self.gh.after_label = Mock(side_effect=[bridge.RemoteError(), None])
+        self.gh.fail_patch = "after"
         with self.assertLogs(bridge.LOG, level="WARNING"):
             self.tap("P3")
         self.restart()
@@ -552,7 +549,7 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(self.inbox.run_next())
         self.assertEqual(task.labels(self.gh.issues[25]), {"ready", "p3", "ws:test"})
         self.assertIn("Priority set to P3.", self.tg.display["text"])
-        self.assertEqual(sum(method == "POST" for method, *_ in self.gh.requests), 1)
+        self.assertEqual(sum(method == "PATCH" for method, *_ in self.gh.requests), 1)
 
     def test_status_reconciles_applied_patch_with_lost_response(self):
         self.open_task()
