@@ -116,6 +116,24 @@ class GroupTests(unittest.TestCase):
         self.assertTrue(self.request.call_args.args[0].endswith("/issues/12/comments"))
         self.assertIn("- Yes: 3\n- No: 1", self.request.call_args.args[2]["body"])
 
+    def test_poll_results_retry_after_failed_comment(self):
+        self.request.side_effect = [{"number": 12}, group.RemoteError(429, retry_after=90), {}]
+        self.telegram.call.return_value = {"poll": {"id": "poll1"}}
+        self.deliver(self.update("/vote Ship? | Yes | No"))
+        update = {"update_id": 2, "poll": {"id": "poll1", "is_closed": True, "options": [
+            {"text": "Yes", "voter_count": 3}, {"text": "No", "voter_count": 1}]}}
+        self.deliver(update)
+        self.assertFalse(self.bridge.run_next())
+        self.state.db.close()
+        self.bridge.state = self.state = group.State(self.path)
+        self.now += 90
+        self.assertTrue(self.bridge.run_next())
+        self.assertEqual(self.request.call_count, 3)
+        self.assertTrue(self.request.call_args.args[0].endswith("/issues/12/comments"))
+        self.assertIn("- Yes: 3\n- No: 1", self.request.call_args.args[2]["body"])
+        self.assertEqual(self.bridge.receive(update), 200)
+        self.assertFalse(self.bridge.run_next())
+
     def test_relay_envelope_is_scoped_and_commands_do_not_call_agent(self):
         self.enable_relay()
         self.request.return_value = {"number": 12}
@@ -173,6 +191,25 @@ class GroupTests(unittest.TestCase):
         self.assertEqual((kwargs["chat_id"], kwargs["message_thread_id"]), (CHAT, 5))
         self.assertEqual(kwargs["reply_parameters"], {"message_id": 11})
         self.assertEqual(kwargs["text"], "Answer")
+        self.assertFalse(self.bridge.run_next())
+
+    def test_collaborator_reply_retries_without_blocking_commands(self):
+        self.enable_relay()
+        self.deliver(self.update("@GroupBrainBot test"))
+        relay_id = self.relay_id()
+        self.assertEqual(self.state.enqueue_reply(relay_id, "Answer", {CHAT}, self.now), 202)
+        self.telegram.call.side_effect = [group.RemoteError(429, retry_after=90), {}, {}]
+        self.assertTrue(self.bridge.run_next())
+        self.assertFalse(self.bridge.run_next())
+        self.request.return_value = {"number": 12}
+        self.deliver(self.update("/task Capture"))
+        self.assertIn("Captured task", self.telegram.call.call_args.kwargs["text"])
+        self.now += 89
+        self.assertFalse(self.bridge.run_next())
+        self.now += 1
+        self.assertTrue(self.bridge.run_next())
+        self.assertEqual(self.telegram.call.call_args.kwargs["text"], "Answer")
+        self.assertEqual(self.state.enqueue_reply(relay_id, "Duplicate", {CHAT}, self.now), 409)
         self.assertFalse(self.bridge.run_next())
 
     def test_pairing_only_matches_one_group(self):

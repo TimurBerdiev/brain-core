@@ -51,8 +51,10 @@ Unknown groups are ignored; private chats get a group-only notice.
    From inside the Machine, run `python3 scripts/telegram_group_bridge.py
    --set-webhook https://brain-telegram-group.fly.dev/telegram`.
    Check `/healthz`, Telegram webhook registration, and that only the intended
-   private group can capture items. The worker does not blindly resend ambiguous
-   writes; check GitHub before manually retrying a failed command.
+   private group can capture items. Check GitHub before manually retrying a
+   failed command. The worker retries failed final poll comments and accepted
+   collaborator replies (until the relay expires for replies). A timeout after
+   a remote write succeeds can result in a duplicate.
 
 ## Optional collaborator
 

@@ -189,28 +189,44 @@ class State:
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO updates VALUES (?,?)", (update_id, json.dumps(event)))
 
-    def take(self):
+    def take(self, now):
         with self.db:
-            row = self.db.execute("SELECT id,payload FROM updates WHERE payload IS NOT NULL ORDER BY id LIMIT 1").fetchone()
-            if row:
+            row = self.db.execute("SELECT id,payload FROM updates WHERE payload IS NOT NULL "
+                                  "AND COALESCE(json_extract(payload, '$.retry_at'),0)<=? ORDER BY id LIMIT 1",
+                                  (now,)).fetchone()
+            if not row:
+                return None
+            event = json.loads(row[1])
+            if "poll" not in event:
                 self.db.execute("UPDATE updates SET payload=NULL WHERE id=?", (row[0],))
-        return json.loads(row[1]) if row else None
+        return row[0], event
+
+    def finish_update(self, update_id):
+        with self.db:
+            self.db.execute("UPDATE updates SET payload=NULL WHERE id=?", (update_id,))
+
+    def retry_update(self, update_id, due):
+        with self.db:
+            self.db.execute("UPDATE updates SET payload=json_set(payload, '$.retry_at', ?) WHERE id=?", (due, update_id))
 
     def register_poll(self, poll_id, chat, number):
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO polls VALUES (?,?,?)", (poll_id, chat, number))
 
-    def take_poll(self, poll_id):
+    def find_poll(self, poll_id):
+        return self.db.execute("SELECT chat,issue FROM polls WHERE id=?", (poll_id,)).fetchone()
+
+    def finish_poll(self, poll_id):
         with self.db:
-            row = self.db.execute("SELECT chat,issue FROM polls WHERE id=?", (poll_id,)).fetchone()
             self.db.execute("DELETE FROM polls WHERE id=?", (poll_id,))
-        return row
 
     def reserve_relay(self, event, now, daily, user_daily):
         day = datetime.fromtimestamp(now, VIENNA).date().isoformat()
         user = event["sender"]["id"]
         with self.db:
             self.db.execute("DELETE FROM budget WHERE day < ?", (day,))
+            self.db.execute("DELETE FROM replies WHERE NOT EXISTS "
+                            "(SELECT 1 FROM relays WHERE id=replies.relay_id AND expires>?)", (now,))
             self.db.execute("DELETE FROM relays WHERE expires <= ?", (now,))
             usage = {actor: (used, warned) for actor, used, warned in self.db.execute(
                 "SELECT actor,used,warned FROM budget WHERE day=? AND actor IN (0,?)", (day, user))}
@@ -243,12 +259,19 @@ class State:
             self.db.execute("INSERT INTO replies VALUES (?,?)", (relay_id, json.dumps(event)))
         return 202
 
-    def take_reply(self):
+    def next_reply(self, now):
+        row = self.db.execute("SELECT relay_id,payload FROM replies JOIN relays ON relays.id=replies.relay_id "
+                              "WHERE expires>? AND COALESCE(json_extract(payload, '$.retry_at'),0)<=? "
+                              "ORDER BY replies.rowid LIMIT 1", (now, now)).fetchone()
+        return (row[0], json.loads(row[1])) if row else None
+
+    def finish_reply(self, relay_id):
         with self.db:
-            row = self.db.execute("SELECT payload FROM replies ORDER BY rowid LIMIT 1").fetchone()
-            if row:
-                self.db.execute("DELETE FROM replies WHERE rowid=(SELECT rowid FROM replies ORDER BY rowid LIMIT 1)")
-        return json.loads(row[0]) if row else None
+            self.db.execute("DELETE FROM replies WHERE relay_id=?", (relay_id,))
+
+    def retry_reply(self, relay_id, due):
+        with self.db:
+            self.db.execute("UPDATE replies SET payload=json_set(payload, '$.retry_at', ?) WHERE relay_id=?", (due, relay_id))
 
 
 class Group:
@@ -310,6 +333,7 @@ class Group:
             source = source_text(source, chat_id, source_id)
             event.update(command=verb, argument="" if too_long else argument, source=source, too_long=too_long)
         else:
+            text = text[:1500].strip()
             author = reply.get("from")
             replied = isinstance(author, dict) and author.get("id") == self.bot["id"]
             tagged = re.search(rf"(?<![\w@])@{re.escape(self.bot['username'])}(?![\w])", text, re.IGNORECASE)
@@ -317,7 +341,7 @@ class Group:
                 return 200
             event["mention"] = True
             if self.relay:
-                event.update(text=text[:1500], quoted=clean(reply.get("text") or reply.get("caption"), 500),
+                event.update(text=text, quoted=clean(reply.get("text") or reply.get("caption"), 500),
                              title=clean(chat.get("title"), 150),
                              sender={"id": sender["id"], "username": clean(sender.get("username"), 32),
                                      "display_name": clean(" ".join(clean(sender.get(key), 75) for key in
@@ -335,10 +359,11 @@ class Group:
 
     def process(self, event):
         if "poll" in event:
-            match = self.state.take_poll(event["poll"])
+            match = self.state.find_poll(event["poll"])
             if match and match[0] in self.chats:
                 counts = "\n".join(f"- {quote(label)[2:]}: {count}" for label, count in event["counts"] if label)
                 self.brain.note(match[1], f"### Telegram vote results\n\n{counts or 'No results.'}")
+                self.state.finish_poll(event["poll"])
             return
         if event.get("private"):
             self.send(event, text="This bot works only in its shared Telegram group.")
@@ -403,26 +428,36 @@ class Group:
             self.send(event, text="Shared Brain\n\n" + "\n\n".join(lines) if lines else "No open items in this group.")
 
     def run_next(self):
-        reply = self.state.take_reply()
-        if reply:
+        queued_reply = self.state.next_reply(self.clock())
+        if queued_reply:
+            relay_id, reply = queued_reply
             if reply["chat"] in self.chats:
                 try:
                     self.send(reply, text=reply["text"])
-                except RemoteError:
+                except RemoteError as error:
                     LOG.warning("Could not confirm group collaborator reply delivery")
+                    self.state.retry_reply(relay_id, self.clock() + max(60, error.retry_after or 0))
+                    return True
+            self.state.finish_reply(relay_id)
             return True
-        event = self.state.take()
-        if event is None:
+        queued_update = self.state.take(self.clock())
+        if queued_update is None:
             return False
+        update_id, event = queued_update
         try:
             self.process(event)
-        except RemoteError:
+        except RemoteError as error:
             LOG.warning("Group operation failed; delivery may be ambiguous")
+            if "poll" in event:
+                self.state.retry_update(update_id, self.clock() + max(60, error.retry_after or 0))
+                return True
             if event.get("command") and event["chat"] in self.chats:
                 try:
                     self.send(event, text="Could not confirm the operation. Check the shared Brain before retrying.")
                 except RemoteError:
                     pass
+        if "poll" in event:
+            self.state.finish_update(update_id)
         return True
 
 
