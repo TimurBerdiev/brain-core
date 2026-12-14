@@ -19,9 +19,14 @@ protocol TaskSource: Sendable {
     func claims(_ numbers: Set<Int>) async throws -> [Int: String]
     func issue(_ n: Int) async throws -> Issue
     func comments(_ n: Int) async throws -> [Comment]
+    func waitingSince(_ n: Int) async throws -> String
     func comment(_ n: Int, body: String) async throws
     func setStatus(_ issue: Issue, _ status: String, waitingOn: String?, checkAfter: String?) async throws
     func file(_ path: String) async throws -> RepoFile
+}
+
+extension TaskSource {
+    func waitingSince(_ n: Int) async throws -> String { "" }
 }
 
 /// GitHub REST for one repo with a fine-grained token (Issues: read/write; Contents: read).
@@ -32,6 +37,7 @@ struct GitHubRepo: TaskSource {
     var tag = ""
     var alias = ""
     var session: URLSession = .shared
+    var requiresAssignee = false
 
     private func call(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> Data {
         let url = URL(string: path.hasPrefix("https://") ? path : "https://api.github.com/repos/\(repo)/\(path)")!
@@ -68,7 +74,7 @@ struct GitHubRepo: TaskSource {
 
     private func tagged(_ o: [String: Any]) -> Issue {
         var i = GitHubRepo.issue(o)
-        i.repo = tag; i.repoAlias = alias
+        i.repo = tag; i.repoAlias = alias; i.requiresAssignee = requiresAssignee
         return i
     }
 
@@ -110,6 +116,21 @@ struct GitHubRepo: TaskSource {
             Comment(id: $0["id"] as? Int ?? 0, author: ($0["user"] as? [String: Any])?["login"] as? String ?? "",
                     body: $0["body"] as? String ?? "", createdAt: $0["created_at"] as? String ?? "", url: $0["html_url"] as? String ?? "")
         }
+    }
+
+    func waitingSince(_ n: Int) async throws -> String {
+        try await pages("issues/\(n)/events").compactMap { event -> String? in
+            guard event["event"] as? String == "labeled",
+                  let label = (event["label"] as? [String: Any])?["name"] as? String,
+                  label == "input-needed" || label == "in-review" else { return nil }
+            return event["created_at"] as? String
+        }.max() ?? ""
+    }
+
+    func viewer() async throws -> String {
+        let data = try await call("GET", "https://api.github.com/user")
+        let user = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return user?["login"] as? String ?? ""
     }
 
     func comment(_ n: Int, body: String) async throws { _ = try await call("POST", "issues/\(n)/comments", body: ["body": body]) }

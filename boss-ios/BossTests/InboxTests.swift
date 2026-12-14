@@ -1,0 +1,66 @@
+import XCTest
+@testable import Boss
+
+final class InboxTests: XCTestCase {
+    private let issue = Issue(number: 3, title: "Private", body: "", labels: ["input-needed"],
+                              state: "open", updatedAt: "2026-01-02T00:00:00Z", url: "")
+
+    func testSnapshotEncoding() throws {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let snapshot = DecisionSnapshot(count: 2, oldestWaitingSince: now.addingTimeInterval(-2_000), updatedAt: now)
+        let encoded = try JSONEncoder().encode(snapshot)
+        XCTAssertEqual(try JSONDecoder().decode(DecisionSnapshot.self, from: encoded), snapshot)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["count", "oldestWaitingSince", "updatedAt"])
+        XCTAssertEqual(snapshot.staleAt.timeIntervalSince(now), 3_600)
+        let empty = DecisionSnapshot(count: 0, oldestWaitingSince: nil, updatedAt: now)
+        XCTAssertEqual(try JSONDecoder().decode(DecisionSnapshot.self, from: JSONEncoder().encode(empty)), empty)
+    }
+
+    func testNewCardDiffAndBaseline() throws {
+        let first = Comment(id: 101, author: "agent", body: CARD_MARK, createdAt: "2026-01-01T00:00:00Z", url: "")
+        let next = Comment(id: 102, author: "agent", body: CARD_MARK, createdAt: "2026-01-02T00:00:00Z", url: "")
+        let reply = Comment(id: 103, author: "user", body: ANSWER_MARK, createdAt: "2026-01-02T01:00:00Z", url: "")
+        let old = try XCTUnwrap(PendingDecision(issue: issue, comments: [first]))
+        let new = try XCTUnwrap(PendingDecision(issue: issue, comments: [first, next]))
+        XCTAssertEqual(PendingDecision.newCount(previous: nil, current: [old]), 0)
+        XCTAssertEqual(PendingDecision.newCount(previous: [old], current: [old]), 0)
+        XCTAssertEqual(PendingDecision.newCount(previous: [old], current: [new]), 1)
+        XCTAssertEqual(PendingDecision.newCount(previous: [new], current: []), 0)
+        XCTAssertNil(PendingDecision(issue: issue, comments: [first, next, reply]))
+
+        var waitingAgain = issue
+        waitingAgain.waitingSince = "2026-01-03T00:00:00Z"
+        let reopened = try XCTUnwrap(PendingDecision(issue: waitingAgain, comments: [first, next, reply]))
+        XCTAssertNil(reopened.cardID)
+        XCTAssertEqual(PendingDecision.newCount(previous: [new], current: [reopened]), 1)
+    }
+
+    func testDailyReminderTriggerUsesLocalWallTime() throws {
+        let trigger = try XCTUnwrap(DailyReminderTime(hour: 7, minute: 35)).trigger
+        XCTAssertTrue(trigger.repeats)
+        XCTAssertEqual(trigger.dateComponents.hour, 7)
+        XCTAssertEqual(trigger.dateComponents.minute, 35)
+        XCTAssertNil(trigger.dateComponents.timeZone)
+        XCTAssertNil(trigger.dateComponents.day)
+        XCTAssertNil(DailyReminderTime(hour: 24, minute: 0))
+        XCTAssertNil(DailyReminderTime(hour: 9, minute: 60))
+    }
+
+    @MainActor
+    func testSignOutClearsWorkspaceCache() throws {
+        let suite = "boss-signout-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("timur", forKey: "me")
+        defaults.set(try JSONEncoder().encode([issue]), forKey: "issues")
+        defaults.set(try JSONEncoder().encode(["shared": TaskRepo(repo: "team/shared", requiresAssignee: true)]), forKey: "taskRepos")
+        let model = AppModel(defaults: defaults)
+        model.issues = [issue]
+        model.signOut()
+        XCTAssertFalse(model.configured)
+        XCTAssertTrue(model.issues.isEmpty)
+        XCTAssertTrue(model.me.isEmpty)
+        for key in ["issues", "taskRepos", "me"] { XCTAssertNil(defaults.object(forKey: key)) }
+    }
+}

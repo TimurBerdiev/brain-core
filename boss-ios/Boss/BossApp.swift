@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct BossApp: App {
+    @UIApplicationDelegateAdaptor(NotificationDelegate.self) private var notificationDelegate
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model: AppModel = {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-uiTesting") {
@@ -15,6 +17,14 @@ struct BossApp: App {
     var body: some Scene {
         WindowGroup {
             RootView().environmentObject(model).tint(Theme.primary)
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { Task { await model.refresh() } }
+                    if phase == .background { model.scheduleInboxRefresh() }
+                }
+        }
+        .backgroundTask(.appRefresh(InboxNotifications.backgroundID)) {
+            await model.scheduleInboxRefresh()
+            await model.refresh(background: true)
         }
     }
 }

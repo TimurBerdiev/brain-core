@@ -22,7 +22,8 @@ final class ModelTests: XCTestCase {
             remote: https://github.com/timur/lib.git
             notes: "tasks: true is not this"
         """
-        XCTAssertEqual(taskReposOf(yaml), ["site": "timur/site", "shared": "team/shared"])
+        XCTAssertEqual(taskReposOf(yaml).mapValues(\.repo), ["site": "timur/site", "shared": "team/shared"])
+        XCTAssertEqual(taskReposOf(yaml).mapValues(\.requiresAssignee), ["site": false, "shared": true])
         XCTAssertEqual(taskReposOf("repos: {}\n"), [:])
     }
 
@@ -69,6 +70,22 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(searchIssues(all, "palette").map(\.number), [70, 7])
         XCTAssertEqual(searchIssues(all, "site#38").map(\.number), [38])
         XCTAssertEqual(searchIssues(all, "7").map(\.number), [7, 70])
+    }
+
+    func testAssignedRepoAndDecisionOrder() {
+        var unassigned = issue(1, "Shared", labels: ["input-needed", "p1"], repo: "team/shared")
+        unassigned.requiresAssignee = true
+        XCTAssertFalse(unassigned.belongsTo("timur"))
+        var older = issue(2, "Older", labels: ["input-needed", "p2"], updated: "2026-02-02T00:00:00Z")
+        older.waitingSince = "2026-01-01T00:00:00Z"
+        let newer = issue(3, "Newer", labels: ["input-needed", "p2"], updated: "2026-02-01T00:00:00Z")
+        let unlabeled = issue(4, "Unlabeled", labels: ["input-needed"])
+        let urgent = issue(5, "Urgent", labels: ["input-needed", "p1"])
+        let groups = Dictionary(uniqueKeysWithValues: grouped([unassigned, older, newer, unlabeled, urgent], me: "timur"))
+        XCTAssertEqual(groups["input-needed"]?.map(\.number), [5, 2, 3, 4])
+        XCTAssertEqual(groups["on-hold"]?.map(\.number), [1])
+        unassigned.assignees = ["Timur"]
+        XCTAssertTrue(unassigned.belongsTo("timur"))
     }
 
     func testCycle() {
