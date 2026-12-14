@@ -455,6 +455,11 @@ def handler_for(inbox, secret):
         def log_message(self, *_args):
             return
 
+        def do_GET(self):
+            self.send_response(200 if self.path == "/healthz" else 404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
         def do_POST(self):
             provided = self.headers.get_all("X-Telegram-Bot-Api-Secret-Token") or []
             if self.path != WEBHOOK_PATH:
@@ -480,15 +485,47 @@ def handler_for(inbox, secret):
     return Handler
 
 
+def private_chat_ids(telegram, code):
+    updates = telegram.call("getUpdates", timeout=0, allowed_updates=["message"])
+    pairs = set()
+    for update in updates:
+        message = update.get("message") or {}
+        sender = (message.get("from") or {}).get("id")
+        chat = message.get("chat") or {}
+        chat_id = chat.get("id")
+        if (message.get("text") == f"/start {code}" and chat.get("type") == "private"
+                and type(sender) is int and sender > 0 and type(chat_id) is int and chat_id > 0):
+            pairs.add((sender, chat_id))
+    if len(pairs) != 1:
+        raise ValueError("Send the pairing code privately and try again; exactly one chat must match.")
+    return pairs.pop()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8787)
-    parser.add_argument("--set-webhook", metavar="HTTPS_URL")
+    parser.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--whoami", metavar="PAIRING_CODE")
+    action.add_argument("--set-webhook", metavar="HTTPS_URL")
+    action.add_argument("--delete-webhook", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         telegram = Telegram(os.environ["TELEGRAM_BOT_TOKEN"])
+        if args.whoami is not None:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", args.whoami):
+                parser.error("pairing code must be 16–64 ASCII letters, digits, underscores or hyphens")
+            try:
+                user, chat = private_chat_ids(telegram, args.whoami)
+            except ValueError as error:
+                parser.error(str(error))
+            print(f"TELEGRAM_USER_ID={user}\nTELEGRAM_CHAT_ID={chat}")
+            return
+        if args.delete_webhook:
+            telegram.call("deleteWebhook", drop_pending_updates=True)
+            return
         secret = os.environ["TELEGRAM_WEBHOOK_SECRET"]
         if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", secret):
             raise ValueError("TELEGRAM_WEBHOOK_SECRET must be 32–256 Telegram-compatible characters")
@@ -516,7 +553,7 @@ def main():
     except ValueError:
         parser.error("invalid Telegram/GitHub configuration; check the setup instructions")
     except RemoteError:
-        parser.exit(1, "Could not register Telegram webhook. Check the bot credential and HTTPS endpoint.\n")
+        parser.exit(1, "Telegram setup request failed. Check the bot credential and webhook configuration.\n")
 
     with open(path + ".lock", "a") as lock:
         try:
@@ -544,7 +581,7 @@ def main():
                 if store is not None:
                     store.db.close()
 
-        with HTTPServer(("127.0.0.1", args.port), handler_for(inbox, secret.encode())) as server:
+        with HTTPServer((args.host, args.port), handler_for(inbox, secret.encode())) as server:
             thread = threading.Thread(target=work)
             thread.start()
             try:
