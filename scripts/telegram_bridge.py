@@ -456,10 +456,10 @@ class Store:
                                      (scope, relay_id, now)).fetchone()
         return 409 if exists else 404
 
-    def next_relay_reply(self, scope, now):
+    def next_relay_reply(self, destination, now):
         return self.db.execute("SELECT id,message,reply,attempts FROM private_relays "
-                               "WHERE scope=? AND reply IS NOT NULL AND due<=? ORDER BY due,rowid LIMIT 1",
-                               (scope, now)).fetchone()
+                               "WHERE json_remove(scope,'$[4]')=? AND reply IS NOT NULL AND due<=? "
+                               "ORDER BY due,rowid LIMIT 1", (destination, now)).fetchone()
 
     def finish_relay_reply(self, relay_id):
         with self.db:
@@ -477,7 +477,9 @@ class Inbox:
         self.user, self.chat, self.signing_key = user, chat, signing_key
         self.store, self.clock = store, clock
         self.relay = relay
-        self.relay_scope = json.dumps([github.repo, github.owner, user, chat, relay.session]) if relay else None
+        destination = [github.repo, github.owner, user, chat]
+        self.relay_destination = json.dumps(destination, separators=(",", ":"))
+        self.relay_scope = json.dumps([*destination, relay.session]) if relay else None
 
     def receive(self, update):
         if not isinstance(update, dict) or type(update.get("update_id")) is not int or not 0 <= update["update_id"] < 2**63:
@@ -546,7 +548,7 @@ class Inbox:
             LOG.warning("Could not show private Telegram relay status")
 
     def send_relay_reply(self, now):
-        row = self.store.next_relay_reply(self.relay_scope, now)
+        row = self.store.next_relay_reply(self.relay_destination, now)
         if row is None:
             return False
         relay_id, message, reply, attempts = row
@@ -893,7 +895,7 @@ class Inbox:
 
     def run_next(self):
         now = int(self.clock())
-        if self.relay and self.send_relay_reply(now):
+        if self.send_relay_reply(now):
             return True
         row = self.store.next(now)
         if row is None:

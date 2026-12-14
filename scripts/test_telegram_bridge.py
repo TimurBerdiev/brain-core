@@ -233,9 +233,9 @@ class InboxTests(unittest.TestCase):
         update["message"]["text"] = text
         return update
 
-    def enable_relay(self, limit=40):
+    def enable_relay(self, limit=40, session="1"):
         self.relay_request = Mock()
-        self.relay = bridge.PrivateRelay("devin-" + "1" * 32, "org-" + "2" * 32, "fake-devin", "r" * 32,
+        self.relay = bridge.PrivateRelay("devin-" + session * 32, "org-" + "2" * 32, "fake-devin", "r" * 32,
                                          "https://private.example", limit, request=self.relay_request)
         self.restart()
 
@@ -321,6 +321,28 @@ class InboxTests(unittest.TestCase):
         self.assertFalse(self.inbox.run_next())
         self.now += bridge.ACTION_TTL
         self.assertEqual(self.inbox.receive_relay_reply(reply), 404)
+
+    def test_accepted_private_reply_survives_session_change_and_relay_disable(self):
+        for message, new_session in ((64, "2"), (65, None)):
+            self.enable_relay()
+            self.deliver(self.private_text("Original", message=message))
+            relay_id = json.loads(self.relay_request.call_args.args[2]["message"].splitlines()[1])["relay_id"]
+            reply = {"relay_id": relay_id, "text": "Already accepted"}
+            self.assertEqual(self.inbox.receive_relay_reply(reply), 202)
+            other = bridge.Inbox(self.inbox.github, self.inbox.telegram, 123, 457, b"x" * 32,
+                                 self.inbox.store, clock=lambda: self.now)
+            self.assertFalse(other.run_next())
+            if new_session:
+                self.enable_relay(session=new_session)
+                self.assertEqual(self.inbox.receive_relay_reply(reply), 404)
+            else:
+                self.relay = None
+                self.restart()
+            self.assertTrue(self.inbox.run_next())
+            self.assertEqual(self.tg.display["chat_id"], 456)
+            self.assertEqual(self.tg.display["reply_parameters"]["message_id"], message)
+            self.assertEqual(self.tg.display["text"], "Already accepted")
+            self.assertFalse(self.inbox.run_next())
 
     def test_one_tap_records_answer_and_worker_can_pick_up(self):
         data = self.open_card()
