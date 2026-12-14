@@ -30,6 +30,8 @@ ACTION_TTL = 24 * 60 * 60
 MAX_UPDATE_BYTES = 64 * 1024
 WAITING_LABELS = {"input-needed", "in-review"}
 STATUS_LABELS = set(task.OPEN) | set(task.LEGACY)
+TASK_STATUSES = {"ready": "Ready", "on-hold": "On hold", "backlog": "Backlog"}
+TASK_PRIORITIES = ("p1", "p2", "p3")
 LOG = logging.getLogger(__name__)
 
 
@@ -131,6 +133,14 @@ class GitHub:
     def pending_issues(self):
         return [issue for issue in self.pages("?state=open") if self.pending(issue)]
 
+    def manageable(self, issue):
+        return (issue and issue["state"] == "open" and "pull_request" not in issue
+                and not task.labels(issue) & WAITING_LABELS and self.owns(issue))
+
+    def tasks(self, status):
+        return sorted((issue for issue in self.pages("?state=open") if self.manageable(issue)
+                       and task.status(issue, {}) == status), key=lambda issue: (task.prio(issue), issue["number"]))
+
     def inbox(self):
         return sorted(self.pending_issues(), key=lambda issue: (priority(issue), self.waiting_since(issue), issue["number"]))
 
@@ -156,14 +166,17 @@ class GitHub:
                 labels.discard(label)
         return cycle
 
-    def detail(self, number):
+    def issue(self, number):
         try:
-            issue = self.api(f"/{number}")
+            return self.api(f"/{number}")
         except RemoteError as error:
             if error.status == 404:
-                return None, []
+                return None
             raise
-        return issue, list(self.pages(f"/{number}/comments"))
+
+    def detail(self, number):
+        issue = self.issue(number)
+        return issue, list(self.pages(f"/{number}/comments")) if issue is not None else []
 
     def issue_url(self, number):
         return f"https://github.com/{self.repo}/issues/{number}"
@@ -191,6 +204,15 @@ class Telegram:
 
 def priority(issue):
     return next((n for n in (1, 2, 3) if f"p{n}" in task.labels(issue)), 4)
+
+
+def task_version(issue, patch=None, include_timestamp=True):
+    patch = patch or {}
+    values = [issue["number"], issue["title"], patch.get("body", issue.get("body") or ""),
+              sorted(patch.get("labels", task.labels(issue))), sorted(task.assignees(issue))]
+    if include_timestamp:
+        values.append(issue.get("updated_at"))
+    return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
 
 def decision(issue, comments):
@@ -285,6 +307,10 @@ class Store:
         with self.db:
             self.db.execute("UPDATE updates SET message=? WHERE id=?", (message, update_id))
 
+    def save_event(self, update_id, event):
+        with self.db:
+            self.db.execute("UPDATE updates SET payload=? WHERE id=?", (json.dumps(event), update_id))
+
     def add_action(self, nonce, message, expires, action):
         with self.db:
             self.db.execute("INSERT INTO actions VALUES (?,?,?,?)", (nonce, message, expires, json.dumps(action)))
@@ -293,6 +319,11 @@ class Store:
         row = self.db.execute("SELECT payload FROM actions WHERE nonce=? AND message=? AND expires>?",
                               (nonce, message, now)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def save_hold_prompt(self, key, prompt, expires, action):
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO actions VALUES (?,?,?,?)",
+                            (key, prompt, expires, json.dumps(action)))
 
     def answer(self, key):
         return self.db.execute("SELECT operation,choice_hash FROM answers WHERE scope=? AND number=? AND generation=?",
@@ -374,8 +405,18 @@ class Inbox:
                     and len(callback["data"].encode("utf-8", "replace")) <= 64):
                 return 400
             event = {"callback": callback["id"], "data": callback["data"], "message": message["message_id"]}
-        elif message.get("text") == "/inbox" and type(message.get("date")) is int and now - ACTION_TTL <= message["date"] <= now + 60:
-            event = {}
+        elif type(message.get("date")) is int and now - ACTION_TTL <= message["date"] <= now + 60:
+            text = message.get("text")
+            if text == "/inbox":
+                event = {}
+            elif text == "/tasks":
+                event = {"command": "tasks"}
+            else:
+                reply = message.get("reply_to_message")
+                prompt = reply.get("message_id") if isinstance(reply, dict) else None
+                if not (type(prompt) is int and isinstance(text, str) and self.hold_prompt(prompt, now)):
+                    return 200
+                event = {"hold_prompt": prompt, "reason": text.strip()[:501]}
         else:
             return 200
         self.store.enqueue(update["update_id"], event, now)
@@ -384,6 +425,12 @@ class Inbox:
     def signature(self, nonce, message):
         context = f"v1:{self.github.repo}:{self.github.owner}:{self.user}:{self.chat}:{message}:{nonce}".encode()
         return hmac.digest(self.signing_key, context, "sha256")[:16].hex()
+
+    def hold_key(self, message):
+        return f"hold:{self.signature('hold', message)}"
+
+    def hold_prompt(self, message, now):
+        return self.store.get_action(self.hold_key(message), message, now)
 
     def action_button(self, text, message, **action):
         nonce = secrets.token_hex(10)
@@ -423,6 +470,119 @@ class Inbox:
 
     def back(self, message):
         return [self.action_button("Back to inbox", message, view="inbox", page=0)]
+
+    def back_to_tasks(self, message, status):
+        return [self.action_button("Back to tasks", message, view="tasks", status=status, page=0)]
+
+    def show_tasks(self, message, status, page):
+        issues = self.github.tasks(status)
+        pages = max(1, (len(issues) + PAGE_SIZE - 1) // PAGE_SIZE)
+        page = min(page, pages - 1)
+        rows = [[self.action_button(("✓ " if key == status else "") + label, message,
+                                    view="tasks", status=key, page=0) for key, label in TASK_STATUSES.items()]]
+        rows.extend([self.action_button(f"P{task.prio(issue)} · #{issue['number']} {issue['title']}", message,
+                                        view="task", status=status, number=issue["number"])]
+                    for issue in issues[page * PAGE_SIZE:(page + 1) * PAGE_SIZE])
+        nav = [("Previous", page - 1)] if page else []
+        nav.append(("Reload", page))
+        if page + 1 < pages:
+            nav.append(("Next", page + 1))
+        rows.append([self.action_button(label, message, view="tasks", status=status, page=target)
+                     for label, target in nav])
+        heading = f"Brain tasks · {TASK_STATUSES[status]} · {len(issues)} tasks · page {page + 1}"
+        self.edit(message, heading, rows)
+
+    def show_task(self, message, number, status):
+        self.render_task(message, self.github.issue(number), status)
+
+    def render_task(self, message, issue, status, notice=None):
+        if not self.github.manageable(issue):
+            self.edit(message, "This task is no longer available here.", [self.back_to_tasks(message, status)])
+            return
+        number = issue["number"]
+        current = task.status(issue, {})
+        title = shorten(issue["title"], 256)
+        text = [f"Brain task · #{number}", title, f"{TASK_STATUSES[current]} · P{task.prio(issue)}"]
+        if current == "on-hold":
+            if reason := task.field(issue, "Waiting on"):
+                text.append(f"Waiting on: {shorten(reason, 500)}")
+            if after := task.field(issue, "Check after"):
+                text.append(f"Check after: {shorten(after, 100)}")
+        if notice:
+            text.append(notice)
+        version = task_version(issue)
+        context = {"number": number, "status": status, "version": version}
+        labels = task.labels(issue)
+        rows = [
+            [self.action_button(label, message, view="task-status", value=key, **context)
+             for key, label in TASK_STATUSES.items() if labels & STATUS_LABELS != {key}],
+            [self.action_button(key.upper(), message, view="task-priority", value=key, **context)
+             for key in TASK_PRIORITIES if labels & set(TASK_PRIORITIES) != {key}],
+            [{"text": "Open in GitHub", "url": self.github.issue_url(number)}],
+            self.back_to_tasks(message, status),
+        ]
+        self.edit(message, "\n\n".join(text), rows)
+
+    def task_patch(self, issue, action, reason):
+        labels = task.labels(issue)
+        value = action["value"]
+        if action["view"] == "task-priority":
+            return {"labels": sorted((labels - set(TASK_PRIORITIES)) | {value})}
+        body = re.sub(r"(?m)^(Waiting on|Check after):[^\r\n]*(?:\r?\n|$)", "", issue.get("body") or "").lstrip("\n")
+        if reason:
+            body = f"Waiting on: {reason}\n\n{body}"
+        patch = {"labels": sorted((labels - STATUS_LABELS) | {value})}
+        if body != (issue.get("body") or ""):
+            patch["body"] = body
+        return patch
+
+    def task_changed(self, message, issue, status):
+        self.render_task(message, issue, status, "Task changed on GitHub. Review it before trying again.")
+
+    def manage_task(self, update_id, event, message, action, prompt_message=None, reason=None):
+        status = action["status"]
+        number = action["number"]
+        issue = self.github.issue(number)
+        if not self.github.manageable(issue):
+            self.render_task(message, issue, status)
+            return
+        value = action["value"]
+        is_priority = action["view"] == "task-priority"
+        notice = f"Priority set to {value.upper()}." if is_priority else f"Moved to {TASK_STATUSES[value]}."
+        if event.get("task_result") == task_version(issue, include_timestamp=False):
+            self.render_task(message, issue, status, notice)
+            return
+        if task_version(issue) != action["version"]:
+            self.task_changed(message, issue, status)
+            return
+        if not is_priority and value == "on-hold" and reason is None:
+            prompt = self.send_once(update_id, prompt_message, f"Reply to this message with a one-line reason to put #{number} on hold.",
+                                    reply_markup={"force_reply": True, "input_field_placeholder": "What is the task waiting on?"})
+            if prompt is not None:
+                self.store.save_hold_prompt(self.hold_key(prompt), prompt, int(self.clock()) + ACTION_TTL,
+                                            {**action, "message": message})
+            return
+        if reason is not None:
+            issue = self.github.issue(number)
+            if not self.github.manageable(issue) or task_version(issue) != action["version"]:
+                self.task_changed(message, issue, status)
+                return
+        patch = self.task_patch(issue, action, reason)
+        event["task_result"] = task_version(issue, patch, include_timestamp=False)
+        self.store.save_event(update_id, event)
+        result = self.github.api(f"/{number}", "PATCH", patch)
+        self.render_task(message, result, status, notice)
+
+    def hold_reply(self, update_id, event):
+        action = self.hold_prompt(event["hold_prompt"], int(self.clock()))
+        if not action:
+            return
+        reason = event["reason"]
+        if not reason or len(reason) > 500 or len(reason.splitlines()) != 1:
+            self.edit(action["message"], "Hold reason must be one line (1–500 characters). Reply to the prompt again.",
+                      [self.back_to_tasks(action["message"], action["status"])])
+            return
+        self.manage_task(update_id, event, action["message"], action, reason=reason)
 
     def show_card(self, message, number, expected=None):
         issue, comments = self.github.detail(number)
@@ -507,38 +667,82 @@ class Inbox:
         except RemoteError:
             LOG.info("Could not acknowledge Telegram callback")
 
+    def send_once(self, update_id, message, text, **options):
+        if message == -1:
+            return None
+        if message is not None:
+            return message
+        self.store.save_message(update_id, -1)
+        try:
+            result = self.telegram.call("sendMessage", chat_id=self.chat, text=text, **options)
+        except RemoteError as error:
+            if error.rejected:
+                self.store.save_message(update_id, None)
+            raise
+        message = result["message_id"]
+        self.store.save_message(update_id, message)
+        return message
+
     def process(self, update_id, event, message):
+        if "hold_prompt" in event:
+            self.hold_reply(update_id, event)
+            return
         if "callback" not in event:
-            if message == -1:
-                return
+            tasks_command = event.get("command") == "tasks"
+            text = "Loading Brain tasks…" if tasks_command else "Loading Brain inbox…"
+            message = self.send_once(update_id, message, text)
             if message is None:
-                self.store.save_message(update_id, -1)
-                try:
-                    result = self.telegram.call("sendMessage", chat_id=self.chat, text="Loading Brain inbox…")
-                except RemoteError as error:
-                    if error.rejected:
-                        self.store.save_message(update_id, None)
-                    raise
-                message = result["message_id"]
-                self.store.save_message(update_id, message)
-            self.show_inbox(message, 0)
+                return
+            if tasks_command:
+                self.show_tasks(message, "ready", 0)
+            else:
+                self.show_inbox(message, 0)
             return
-        message = event["message"]
-        action = self.resolve(event["data"], message)
+        card_message = event["message"]
+        action = self.resolve(event["data"], card_message)
         if not action:
-            self.ack(event["callback"], text="This button expired. Send /inbox to refresh.", show_alert=True)
+            self.ack(event["callback"], text="This button expired. Send /inbox or /tasks to refresh.", show_alert=True)
             return
-        self.ack(event["callback"], **({"text": "Checking GitHub…"} if action["view"] == "answer" else {}))
-        if action["view"] == "inbox":
-            self.show_inbox(message, action["page"])
-        elif action["view"] == "card":
-            self.show_card(message, action["number"], action.get("generation"))
-        else:
+        view = action["view"]
+        self.ack(event["callback"], **({"text": "Checking GitHub…"} if view in ("answer", "task-status", "task-priority") else {}))
+        if view == "inbox":
+            self.show_inbox(card_message, action["page"])
+        elif view == "card":
+            self.show_card(card_message, action["number"], action.get("generation"))
+        elif view == "tasks":
+            self.show_tasks(card_message, action["status"], action["page"])
+        elif view == "task":
+            self.show_task(card_message, action["number"], action["status"])
+        elif view in ("task-status", "task-priority"):
+            self.manage_task(update_id, event, card_message, action, prompt_message=message)
+        elif view == "answer":
             error = self.record(action["number"], action["generation"], action["choice"])
             if error:
-                self.edit(message, error, [self.back(message)])
+                self.edit(card_message, error, [self.back(card_message)])
             else:
-                self.edit(message, f"Recorded: {shorten(action['choice'], 300)} · #{action['number']} is ready.", [])
+                self.edit(card_message, f"Recorded: {shorten(action['choice'], 300)} · #{action['number']} is ready.", [])
+
+    def failure_notice(self, event, update_id, error):
+        status = "ready" if event.get("command") == "tasks" else None
+        message = event.get("message")
+        if "hold_prompt" in event:
+            action = self.hold_prompt(event["hold_prompt"], int(self.clock()))
+            if action:
+                status, message = action["status"], action["message"]
+        elif "callback" in event:
+            action = self.resolve(event["data"], message)
+            if action and action["view"] in ("tasks", "task", "task-priority", "task-status"):
+                status = action["status"]
+        if not message:
+            message = self.store.db.execute("SELECT message FROM updates WHERE id=?", (update_id,)).fetchone()[0]
+        if not message or message < 0:
+            return
+        if status:
+            self.edit(message, "Could not finish. Check GitHub or reopen /tasks.", [self.back_to_tasks(message, status)])
+        else:
+            text = ("Could not verify whether GitHub recorded this answer. Check GitHub before retrying."
+                    if isinstance(error, UnconfirmedAnswer) else "Could not finish. Check GitHub or reopen the inbox.")
+            self.edit(message, text, [self.back(message)])
 
     def run_next(self):
         now = int(self.clock())
@@ -554,15 +758,10 @@ class Inbox:
             if attempts < 4:
                 self.store.retry(update_id, attempts, now, error.retry_after or (60 if error.rate_limited else 0))
                 return True
-            message = event.get("message") or self.store.db.execute(
-                "SELECT message FROM updates WHERE id=?", (update_id,)).fetchone()[0]
-            if message and message > 0:
-                try:
-                    text = ("Could not verify whether GitHub recorded this answer. Check GitHub before retrying."
-                            if isinstance(error, UnconfirmedAnswer) else "Could not finish. Check GitHub or reopen the inbox.")
-                    self.edit(message, text, [self.back(message)])
-                except RemoteError:
-                    LOG.warning("Could not show Telegram fallback")
+            try:
+                self.failure_notice(event, update_id, error)
+            except RemoteError:
+                LOG.warning("Could not show Telegram fallback")
         self.store.complete(update_id, now)
         return True
 
