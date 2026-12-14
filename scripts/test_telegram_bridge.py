@@ -114,12 +114,14 @@ class DecisionTests(unittest.TestCase):
                 continue
             with self.subTest(case["name"]):
                 original = card(body="\n".join(case["card"]))
-                parsed = bridge.decision(issue(), [original, {"body": "ordinary log"}])
+                matching = issue(body=f"Waiting on: {case['question']}\n")
+                parsed = bridge.decision(matching, [original, {"body": "ordinary log"}])
                 self.assertEqual((parsed["question"], parsed["options"], parsed["recommend"]),
                                  (case["question"], case["options"] or ["Yes", "No"], case["recommend"]))
-                self.assertNotEqual(bridge.decision(issue(), [original, {**original, "id": 11}])["generation"],
+                self.assertNotEqual(bridge.decision(matching, [original, {**original, "id": 11}])["generation"],
                                     parsed["generation"])
-                self.assertEqual(bridge.decision(issue(labels=("input-needed", "p3")), [original])["generation"],
+                matching["labels"] = [{"name": "input-needed"}, {"name": "p3"}]
+                self.assertEqual(bridge.decision(matching, [original])["generation"],
                                  parsed["generation"])
                 for marker in ("<!-- answer -->", "<!-- question -->"):
                     self.assertEqual(bridge.decision(issue(), [original, {"body": marker}])["question"], "Ship it?")
@@ -247,6 +249,18 @@ class InboxTests(unittest.TestCase):
         self.deliver(self.event(option))
         self.assertIn("card has changed", self.tg.display["text"])
         self.assertTrue(all(method == "GET" for method, *_ in self.gh.requests))
+
+    def test_new_plain_question_disables_old_options(self):
+        option = self.open_card()
+        updated = self.gh.issues[12]
+        updated["body"] = updated["body"].replace("Waiting on: Ship it?", "Waiting on: Which account?")
+        self.deliver(self.event(option))
+        self.assertIn("card has changed", self.tg.display["text"])
+        self.assertTrue(all(method == "GET" for method, *_ in self.gh.requests))
+        self.deliver(self.event(self.tg.button("Back to inbox")))
+        self.deliver(self.event(self.tg.button("P1 · #12")))
+        self.assertIn("Which account?", self.tg.display["text"])
+        self.assertIn("Open GitHub to answer", self.tg.display["text"])
 
     def test_superseding_card_after_comment_is_not_moved_to_ready(self):
         option = self.open_card()

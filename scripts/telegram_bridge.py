@@ -136,19 +136,20 @@ def priority(issue):
 
 
 def decision(issue, comments):
+    waiting = task.field(issue, "Waiting on")
     for comment in reversed(comments):
         body = comment.get("body") or ""
         kind = slack_bridge.comment_kind(body)
         if kind == "card":
             card = slack_bridge.parse_card(body)
-            if not card["question"]:
+            if not card["question"] or (waiting and waiting != card["question"]):
                 break
             card["generation"] = hashlib.sha256(f"{comment['id']}\n{body}".encode()).hexdigest()
             card["options"] = card["options"] or ["Yes", "No"]
             return card
         if kind != "log":
             break
-    return {"question": task.field(issue, "Waiting on") or issue["title"], "recommend": "", "rest": "",
+    return {"question": waiting or issue["title"], "recommend": "", "rest": "",
             "options": [], "generation": None}
 
 
