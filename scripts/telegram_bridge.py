@@ -12,11 +12,13 @@ import secrets
 import sqlite3
 import threading
 import time
+from datetime import datetime
 from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import slack_bridge
 import task
@@ -32,10 +34,15 @@ LOG = logging.getLogger(__name__)
 
 
 class RemoteError(Exception):
-    def __init__(self, status=None, unchanged=False):
+    def __init__(self, status=None, unchanged=False, retry_after=None):
         super().__init__(f"API request failed ({status or 'transport'})")
         self.status = status
         self.unchanged = unchanged
+        self.retry_after = retry_after
+
+    @property
+    def rate_limited(self):
+        return self.status == 429 or self.retry_after is not None
 
     @property
     def rejected(self):
@@ -60,12 +67,35 @@ def request_json(url, method, payload=None, headers=None):
     except HTTPError as error:
         with error:
             try:
-                unchanged = error.code == 400 and b"message is not modified" in error.read(4096)
-            except IncompleteRead:
-                unchanged = False
-        raise RemoteError(error.code, unchanged) from None
+                body = error.read(4096) if error.code in (400, 403, 429) else b""
+            except (IncompleteRead, OSError):
+                body = b""
+        retry_after = rate_delay(error.code, error.headers, body)
+        unchanged = error.code == 400 and b"message is not modified" in body
+        raise RemoteError(error.code, unchanged, retry_after) from None
     except (IncompleteRead, URLError, OSError, ValueError):
         raise RemoteError() from None
+
+
+def rate_delay(status, headers, body):
+    if status not in (403, 429):
+        return None
+    headers = headers or {}
+    retry = headers.get("Retry-After", "")
+    if re.fullmatch(r"[0-9]{1,12}", retry):
+        return max(1, int(retry))
+    if headers.get("X-RateLimit-Remaining") == "0":
+        reset = headers.get("X-RateLimit-Reset", "")
+        if re.fullmatch(r"[0-9]{1,12}", reset):
+            return max(1, int(reset) - int(time.time()))
+        return 60
+    if status == 429:
+        try:
+            delay = json.loads(body)["parameters"]["retry_after"]
+        except (ValueError, KeyError, TypeError):
+            return 60
+        return max(1, delay) if type(delay) is int and 0 <= delay < 10**12 else 60
+    return 60 if b"secondary rate limit" in body.lower() else None
 
 
 class GitHub:
@@ -98,9 +128,11 @@ class GitHub:
         return (issue["state"] == "open" and "pull_request" not in issue
                 and task.status(issue, {}) == "input-needed" and self.owns(issue))
 
+    def pending_issues(self):
+        return [issue for issue in self.pages("?state=open") if self.pending(issue)]
+
     def inbox(self):
-        issues = [issue for issue in self.pages("?state=open") if self.pending(issue)]
-        return sorted(issues, key=lambda issue: (priority(issue), self.waiting_since(issue), issue["number"]))
+        return sorted(self.pending_issues(), key=lambda issue: (priority(issue), self.waiting_since(issue), issue["number"]))
 
     def waiting_since(self, issue):
         events = self.pages(f"/{issue['number']}/events")
@@ -130,7 +162,13 @@ class Telegram:
 
     def call(self, method, **payload):
         data = self.request(self.url + method, "POST", payload)
+        if not isinstance(data, dict):
+            raise RemoteError()
         if not data.get("ok"):
+            status = data.get("error_code")
+            delay = rate_delay(status, {}, json.dumps(data).encode()) if status == 429 else None
+            raise RemoteError(status if type(status) is int else None, retry_after=delay)
+        if "result" not in data:
             raise RemoteError()
         return data["result"]
 
@@ -155,6 +193,15 @@ def decision(issue, comments):
             break
     return {"question": waiting or issue["title"], "recommend": "", "rest": "",
             "options": [], "generation": None}
+
+
+def notification_generation(issue, comments, card):
+    if card["generation"]:
+        return card["generation"]
+    latest = next((comment["id"] for comment in reversed(comments)
+                   if slack_bridge.comment_kind(comment.get("body")) != "log"), None)
+    plain = json.dumps([task.field(issue, "Waiting on"), latest])
+    return hashlib.sha256(f"plain:{plain}".encode()).hexdigest()
 
 
 def shorten(value, limit):
@@ -187,6 +234,15 @@ class Store:
                 operation TEXT NOT NULL, choice_hash TEXT NOT NULL,
                 PRIMARY KEY (scope, number, generation)
             );
+            CREATE TABLE IF NOT EXISTS notification_state (
+                scope TEXT PRIMARY KEY, baselined INTEGER NOT NULL DEFAULT 0, blocked_until INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS notifications (
+                scope TEXT NOT NULL, item TEXT NOT NULL, issue INTEGER, phase TEXT NOT NULL,
+                due INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, message INTEGER,
+                PRIMARY KEY (scope, item)
+            );
+            CREATE INDEX IF NOT EXISTS notifications_due ON notifications(scope, phase, due);
         """)
 
     def enqueue(self, update_id, event, now):
@@ -204,10 +260,10 @@ class Store:
             self.db.execute("DELETE FROM updates WHERE payload IS NULL AND created < ?", (now - 2 * ACTION_TTL,))
             self.db.execute("DELETE FROM actions WHERE expires <= ?", (now,))
 
-    def retry(self, update_id, attempts, now):
+    def retry(self, update_id, attempts, now, retry_after=0):
         with self.db:
             self.db.execute("UPDATE updates SET attempts=?,due=? WHERE id=?",
-                            (attempts + 1, now + min(60, 2 ** attempts), update_id))
+                            (attempts + 1, now + max(retry_after, min(60, 2 ** min(attempts, 6))), update_id))
 
     def save_message(self, update_id, message):
         with self.db:
@@ -233,6 +289,45 @@ class Store:
     def forget_answer(self, key):
         with self.db:
             self.db.execute("DELETE FROM answers WHERE scope=? AND number=? AND generation=?", key)
+
+    def start_notifications(self, scope, workspace):
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO notification_state(scope) VALUES (?)", (scope,))
+            return self.db.execute(
+                "UPDATE notifications SET phase='parked' WHERE scope IN (?,?) AND phase='sending'",
+                (scope, workspace)).rowcount
+
+    def notification_schedule(self, scope):
+        return self.db.execute("SELECT baselined,blocked_until FROM notification_state WHERE scope=?", (scope,)).fetchone()
+
+    def notification_exists(self, scope, item):
+        return self.db.execute("SELECT 1 FROM notifications WHERE scope=? AND item=?", (scope, item)).fetchone() is not None
+
+    def stage_notifications(self, scope, alerts, digest):
+        with self.db:
+            if alerts is not None:
+                self.db.executemany("INSERT OR IGNORE INTO notifications(scope,item,issue,phase) VALUES (?,?,?,?)", alerts)
+                self.db.execute("UPDATE notification_state SET baselined=1 WHERE scope=?", (scope,))
+            if digest is not None:
+                self.db.execute("INSERT OR IGNORE INTO notifications(scope,item,phase) VALUES (?,?,?)", digest)
+
+    def next_notification(self, scopes, now, allow_alerts, allow_digest):
+        return self.db.execute(
+            "SELECT scope,item,issue,phase,attempts,message FROM notifications "
+            "WHERE scope IN (?,?) AND phase IN ('queued','decorate','mirror') AND due<=? "
+            "AND (phase!='queued' OR (issue IS NOT NULL AND ?) OR (issue IS NULL AND ?)) "
+            "ORDER BY CASE phase WHEN 'decorate' THEN 0 WHEN 'mirror' THEN 1 ELSE 2 END, due, rowid LIMIT 1",
+            (*scopes, now, allow_alerts, allow_digest)).fetchone()
+
+    def update_notification(self, key, phase, message=None, due=0, attempts=0, block=None):
+        with self.db:
+            self.db.execute("UPDATE notifications SET phase=?,message=?,due=?,attempts=? WHERE scope=? AND item=?",
+                            (phase, message, due, attempts, *key))
+            if block:
+                self.block_notifications(*block)
+
+    def block_notifications(self, scope, until):
+        self.db.execute("UPDATE notification_state SET blocked_until=MAX(blocked_until,?) WHERE scope=?", (until, scope))
 
 
 class Inbox:
@@ -313,12 +408,18 @@ class Inbox:
     def back(self, message):
         return [self.action_button("Back to inbox", message, view="inbox", page=0)]
 
-    def show_card(self, message, number):
+    def show_card(self, message, number, expected=None):
         issue, comments = self.github.detail(number)
         if not issue or not self.github.pending(issue):
             self.edit(message, "This decision is no longer waiting.", [self.back(message)])
             return
         card = decision(issue, comments)
+        if expected is not None and notification_generation(issue, comments, card) != expected:
+            self.edit(message, "This decision has changed. Reload the inbox.", [self.back(message)])
+            return
+        self.render_card(message, number, card)
+
+    def card_display(self, number, card):
         question = shorten(card["question"], 1200)
         text = [f"Brain · #{number}", question]
         if card["recommend"]:
@@ -327,16 +428,20 @@ class Inbox:
             text.append(shorten(evidence, 1300))
         options = list(dict.fromkeys(card["options"]))
         captions = [" ".join(option.split()) for option in options]
-        rows = []
         if (question == card["question"] and 0 < len(options) <= 30 and len(set(captions)) == len(options)
                 and all(button_text(caption) == caption for caption in captions)):
-            rows = [[self.action_button(option, message, view="answer", number=number,
-                                        generation=card["generation"], choice=option)] for option in options]
             text.append("For a note or question, open GitHub.")
         else:
             text.append("Open GitHub to answer.")
+            options = []
+        return "\n\n".join(text), options
+
+    def render_card(self, message, number, card):
+        text, options = self.card_display(number, card)
+        rows = [[self.action_button(option, message, view="answer", number=number,
+                                    generation=card["generation"], choice=option)] for option in options]
         rows.extend([[{"text": "Open in GitHub", "url": self.github.issue_url(number)}], self.back(message)])
-        self.edit(message, "\n\n".join(text), rows)
+        self.edit(message, text, rows)
 
     def record(self, number, generation, choice):
         key = (f"{self.github.repo.lower()}:{self.github.owner}", number, generation)
@@ -411,7 +516,7 @@ class Inbox:
         if action["view"] == "inbox":
             self.show_inbox(message, action["page"])
         elif action["view"] == "card":
-            self.show_card(message, action["number"])
+            self.show_card(message, action["number"], action.get("generation"))
         else:
             error = self.record(action["number"], action["generation"], action["choice"])
             if error:
@@ -431,7 +536,7 @@ class Inbox:
         except RemoteError as error:
             LOG.warning("Telegram inbox API operation failed (attempt %d)", attempts + 1)
             if attempts < 4:
-                self.store.retry(update_id, attempts, now)
+                self.store.retry(update_id, attempts, now, error.retry_after or (60 if error.rate_limited else 0))
                 return True
             message = event.get("message") or self.store.db.execute(
                 "SELECT message FROM updates WHERE id=?", (update_id,)).fetchone()[0]
@@ -443,6 +548,181 @@ class Inbox:
                 except RemoteError:
                     LOG.warning("Could not show Telegram fallback")
         self.store.complete(update_id, now)
+        return True
+
+
+ALERT_TEXT = "A Brain decision is waiting."
+
+
+def notification_settings(env):
+    mode = env.get("TELEGRAM_ALERTS", "generic")
+    interval = env.get("TELEGRAM_POLL_SECONDS", "300")
+    digest = env.get("TELEGRAM_DIGEST_TIME", "09:00")
+    if mode not in ("off", "generic", "full") or not re.fullmatch(r"[0-9]{1,6}", interval) or int(interval) < 30:
+        raise ValueError("invalid alert mode or poll interval")
+    if digest == "off":
+        return mode, int(interval), None, None
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", digest):
+        raise ValueError("invalid digest time")
+    zone = ZoneInfo(env.get("TELEGRAM_DIGEST_TZ", "Europe/Vienna"))
+    return mode, int(interval), tuple(map(int, digest.split(":"))), zone
+
+
+class Notifications:
+    def __init__(self, inbox, mode, interval, digest_time, zone):
+        self.inbox = inbox
+        self.github, self.store = inbox.github, inbox.store
+        self.mode, self.interval, self.digest_time, self.zone = mode, interval, digest_time, zone
+        self.workspace = self.github.repo.lower()
+        self.scope = f"{self.workspace}:{self.github.owner}:{inbox.user}:{inbox.chat}"
+        self.next_scan = 0
+        if self.store.start_notifications(self.scope, self.workspace):
+            LOG.warning("Interrupted Telegram notification send parked; delivery could not be verified")
+
+    def local(self, now):
+        return datetime.fromtimestamp(now, self.zone)
+
+    def marker(self, item):
+        opaque = hmac.digest(self.inbox.signing_key, f"telegram-card:{self.scope}:{item}".encode(), "sha256").hex()
+        return f"<!-- telegram-card: {opaque} -->"
+
+    def mirrored(self, item, comments):
+        marker = self.marker(item)
+        return any((comment.get("body") or "").strip() == marker for comment in comments)
+
+    def scan(self, now, baselined):
+        local = self.local(now)
+        day = local.date().isoformat()
+        digest_due = (self.digest_time is not None and (local.hour, local.minute) >= self.digest_time
+                      and not self.store.notification_exists(self.workspace, day))
+        if self.mode == "off" and not digest_due:
+            return
+        issues = self.github.pending_issues()
+        alerts = None
+        if self.mode != "off":
+            alerts = []
+            for issue in issues:
+                number = issue["number"]
+                comments = list(self.github.pages(f"/{number}/comments"))
+                generation = notification_generation(issue, comments, decision(issue, comments))
+                item = f"{number}:{generation}"
+                phase = "done" if self.mirrored(item, comments) else ("queued" if baselined else "baseline")
+                alerts.append((self.scope, item, number, phase))
+        digest = (self.workspace, day, "queued" if issues else "done") if digest_due else None
+        self.store.stage_notifications(self.scope, alerts, digest)
+
+    def current_card(self, number, item):
+        issue, comments = self.github.detail(number)
+        if issue and self.github.pending(issue):
+            card = decision(issue, comments)
+            if item == f"{number}:{notification_generation(issue, comments, card)}":
+                return card, comments
+        return None, comments
+
+    def retry(self, row, now, error):
+        scope, item, _, phase, attempts, message = row
+        retry_after = error.retry_after or (60 if error.rate_limited else 0)
+        due = now + max(retry_after, min(300, 2 ** min(attempts, 9)))
+        block = (self.scope, now + retry_after) if retry_after else None
+        self.store.update_notification((scope, item), phase, message, due, attempts + 1, block)
+        LOG.warning("Telegram notification %s deferred (attempt %d)", phase, attempts + 1)
+
+    def send(self, row, now):
+        scope, item, number, _, _, _ = row
+        key = (scope, item)
+        if number is not None:
+            card, comments = self.current_card(number, item)
+            if card is None:
+                return self.store.update_notification(key, "done")
+            if self.mirrored(item, comments):
+                return self.store.update_notification(key, "done")
+            text = self.inbox.card_display(number, card)[0] if self.mode == "full" else ALERT_TEXT
+        else:
+            if item != self.local(now).date().isoformat():
+                return self.store.update_notification(key, "done")
+            count = len(self.github.pending_issues())
+            if not count:
+                return self.store.update_notification(key, "done")
+            text = f"Brain daily digest · {count} waiting"
+        self.store.update_notification(key, "sending")
+        try:
+            result = self.inbox.telegram.call("sendMessage", chat_id=self.inbox.chat, text=text,
+                                              link_preview_options={"is_disabled": True})
+            message = result.get("message_id") if isinstance(result, dict) else None
+            if type(message) is not int or message <= 0:
+                raise RemoteError()
+        except RemoteError as error:
+            if error.rate_limited:
+                return self.retry(row, int(self.inbox.clock()), error)
+            self.store.update_notification(key, "parked")
+            LOG.warning("Telegram notification send parked; %s",
+                        "Telegram rejected it" if error.rejected and error.status != 408 else "delivery could not be verified")
+            return
+        self.store.update_notification(key, "decorate", message)
+
+    def decorate(self, row):
+        scope, item, number, _, _, message = row
+        try:
+            if number is None:
+                # Retain the count initially sent; the inbox itself refreshes on tap.
+                button = self.inbox.action_button("Open inbox", message, view="inbox", page=0)
+                self.inbox.telegram.call("editMessageReplyMarkup", chat_id=self.inbox.chat, message_id=message,
+                                         reply_markup={"inline_keyboard": [[button]]})
+            elif self.mode == "full":
+                self.inbox.show_card(message, number, item.split(":", 1)[1])
+            else:
+                button = self.inbox.action_button("Open decision", message, view="card", number=number,
+                                                  generation=item.split(":", 1)[1])
+                self.inbox.edit(message, ALERT_TEXT, [[button]])
+        except RemoteError as error:
+            if not error.unchanged and (not error.rejected or error.rate_limited or error.status == 408):
+                raise
+            if not error.unchanged:
+                LOG.warning("Telegram notification delivered but buttons could not be attached")
+        self.store.update_notification((scope, item), "mirror" if number is not None else "done", message)
+
+    def mirror(self, row):
+        scope, item, number, _, _, message = row
+        path = f"/{number}/comments"
+        try:
+            comments = self.github.pages(path)
+            if not self.mirrored(item, comments):
+                self.github.api(path, "POST", {"body": self.marker(item)})
+        except RemoteError as error:
+            if error.status != 404:
+                raise
+            LOG.warning("Telegram notification delivered but issue is unavailable for its receipt")
+        self.store.update_notification((scope, item), "done", message)
+
+    def run_next(self):
+        now = int(self.inbox.clock())
+        baselined, blocked = self.store.notification_schedule(self.scope)
+        if now < blocked:
+            return False
+        if now >= self.next_scan:
+            self.next_scan = now + self.interval
+            try:
+                self.scan(now, baselined)
+            except RemoteError as error:
+                if error.rate_limited:
+                    self.next_scan = max(self.next_scan, int(self.inbox.clock()) + (error.retry_after or 60))
+                    with self.store.db:
+                        self.store.block_notifications(self.scope, self.next_scan)
+                LOG.warning("Telegram notification scan failed; retry scheduled")
+            return True
+        row = self.store.next_notification((self.scope, self.workspace), now,
+                                           self.mode != "off", self.digest_time is not None)
+        if row is None:
+            return False
+        try:
+            if row[3] == "queued":
+                self.send(row, now)
+            elif row[3] == "decorate":
+                self.decorate(row)
+            else:
+                self.mirror(row)
+        except RemoteError as error:
+            self.retry(row, int(self.inbox.clock()), error)
         return True
 
 
@@ -548,9 +828,10 @@ def main():
         path = os.environ["TELEGRAM_STATE_DB"]
         if not os.path.isabs(path):
             raise ValueError("TELEGRAM_STATE_DB must be an absolute persistent path")
+        settings = notification_settings(os.environ)
     except KeyError as error:
         parser.error(f"missing environment variable {error.args[0]}")
-    except ValueError:
+    except (ValueError, ZoneInfoNotFoundError):
         parser.error("invalid Telegram/GitHub configuration; check the setup instructions")
     except RemoteError:
         parser.exit(1, "Telegram setup request failed. Check the bot credential and webhook configuration.\n")
@@ -570,8 +851,11 @@ def main():
             try:
                 store = Store(path)
                 worker = Inbox(github, telegram, user, chat, signing_key, store)
+                notifications = Notifications(worker, *settings)
                 while not stop.is_set():
-                    if not worker.run_next():
+                    inbox_work = worker.run_next()
+                    notification_work = notifications.run_next()
+                    if not inbox_work and not notification_work:
                         stop.wait(0.1)
             except Exception:
                 LOG.error("Telegram inbox worker stopped unexpectedly")

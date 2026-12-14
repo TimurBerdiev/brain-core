@@ -68,7 +68,7 @@ The Slack caller posts `live_card.message` from `create` and records its timesta
 
 ## Telegram decision inbox
 
-Send `/inbox` to your private bot, open a pending decision, and tap an option. The bot records the answer on the GitHub issue, moves it to `ready` for your usual worker, and replaces the buttons with a receipt. Plain questions, notes and Ask go through the GitHub link in this version. Daily notifications are not enabled.
+Send `/inbox` to your private bot, open a pending decision, and tap an option. The bot records the answer on the GitHub issue, moves it to `ready` for your usual worker, and replaces the buttons with a receipt. Plain questions, notes and Ask go through the GitHub link.
 
 For the private Fly.io pilot, follow the [Fly deployment and pairing runbook](deploy/telegram/README.md).
 
@@ -80,6 +80,15 @@ For the private Fly.io pilot, follow the [Fly deployment and pairing runbook](de
    - `BRAIN_GITHUB_TOKEN`: an expiring fine-grained GitHub PAT limited to your Brain **home** repo (for example `TimurBerdiev/brain`), with **Issues: Read and write** and implicit Metadata read. No Contents permission is needed.
 3. Set `BRAIN_GITHUB_REPO` (owner/name), `BRAIN_GITHUB_OWNER` (workspace GitHub login), `TELEGRAM_USER_ID`, `TELEGRAM_CHAT_ID`, and `TELEGRAM_STATE_DB` (absolute path in a private, persistent directory). Run one supervised instance of `python3 scripts/telegram_bridge.py` on an always-on Linux/POSIX host. It listens on loopback port 8787 (`--port` to change it). Put a TLS reverse proxy in front, forwarding only `POST /telegram` and its secret header, and keep request bodies and headers out of proxy logs.
 4. Register with `python3 scripts/telegram_bridge.py --set-webhook https://YOUR_HOST/telegram`, then try `/inbox`. SQLite stores transient delivery/replay state, not the task queue. Preserve the database across restarts; if an answer's outcome is uncertain, verify the GitHub issue before resolving manually. GitHub does not provide an atomic answer-and-status update across clients, so avoid answering the same card from multiple surfaces simultaneously. To disable the integration, stop the service and remove the webhook with Telegram's Bot API; rotate or revoke credentials as needed.
+
+Notifications use the same private chat and process. The first successful alert scan silently baselines the existing queue; later decisions get a generic **Open decision** alert. The daily digest is count-only with an **Open inbox** button. It runs on the first successful scan at or after the configured local time, once per local date, and skips empty queues. Delivery state survives a restart on the same SQLite volume. Confirmed alerts also write an opaque receipt comment to the issue; a failed receipt write never resends the alert. If Telegram delivery is uncertain, the bot logs a redacted warning and does not send a duplicate; use `/inbox` to check the queue.
+
+| Optional environment variable | Default | Accepted values |
+|---|---|---|
+| `TELEGRAM_ALERTS` | `generic` | `generic`, `off`, or `full`. Full pushes send private card text without a tap and may expose it in lock-screen previews; enable only if acceptable. |
+| `TELEGRAM_POLL_SECONDS` | `300` | Whole seconds, at least `30`. |
+| `TELEGRAM_DIGEST_TIME` | `09:00` | Local 24-hour `HH:MM`, or `off`. |
+| `TELEGRAM_DIGEST_TZ` | `Europe/Vienna` | IANA time-zone name; self-hosted Linux needs the system time-zone database. |
 
 ## Start a workspace
 
