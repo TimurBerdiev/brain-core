@@ -37,6 +37,19 @@ struct PendingDecision: Codable, Hashable {
     }
 }
 
+struct DecisionAlertBaseline: Codable {
+    private var byRepo: [String: Set<PendingDecision>] = [:]
+
+    mutating func update(scanned: [String: Set<PendingDecision>], activeRepos: Set<String>) -> Int {
+        byRepo = byRepo.filter { activeRepos.contains($0.key) }
+        var count = 0
+        for (repo, decisions) in scanned {
+            count += PendingDecision.newCount(previous: byRepo.updateValue(decisions, forKey: repo), current: decisions)
+        }
+        return count
+    }
+}
+
 struct DailyReminderTime {
     let hour: Int
     let minute: Int

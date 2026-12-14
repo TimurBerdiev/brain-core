@@ -49,7 +49,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var notificationError: String?
     @Published private(set) var updatingNotifications = false
     var canNotify: Bool { configured && !demo && defaults === UserDefaults.standard }
-    private var pendingDecisions: Set<PendingDecision>?
+    private var pendingDecisions = DecisionAlertBaseline()
     private var taskRepos: [String: TaskRepo] = [:]
     private var workspaceGeneration = UUID()
     private static let workspaceCacheKeys = ["issues", "taskRepos", "me", "filter", "showEveryone",
@@ -69,7 +69,7 @@ final class AppModel: ObservableObject {
             newDecisionAlerts = defaults.bool(forKey: "newDecisionAlerts")
             reminderMinutes = defaults.object(forKey: "reminderMinutes") as? Int ?? 9 * 60
             if let data = defaults.data(forKey: "pendingDecisions") {
-                pendingDecisions = try? JSONDecoder().decode(Set<PendingDecision>.self, from: data)
+                pendingDecisions = (try? JSONDecoder().decode(DecisionAlertBaseline.self, from: data)) ?? DecisionAlertBaseline()
             }
             if let data = defaults.data(forKey: "taskRepos") {
                 taskRepos = (try? JSONDecoder().decode([String: TaskRepo].self, from: data)) ?? [:]
@@ -129,7 +129,7 @@ final class AppModel: ObservableObject {
         filter = []; showEveryone = false; me = ""
         loading = false; error = nil; lastSync = nil
         dailyReminder = false; newDecisionAlerts = false; reminderMinutes = 9 * 60
-        pendingDecisions = nil; notificationError = nil; updatingNotifications = false
+        pendingDecisions = DecisionAlertBaseline(); notificationError = nil; updatingNotifications = false
         Self.workspaceCacheKeys.forEach { defaults.removeObject(forKey: $0) }
         if defaults === UserDefaults.standard {
             DecisionSnapshotStore.clear()
@@ -207,7 +207,7 @@ final class AppModel: ObservableObject {
             InboxNotifications.scheduleBackgroundRefresh()
             await refresh()
         } else {
-            pendingDecisions = nil
+            pendingDecisions = DecisionAlertBaseline()
             defaults.removeObject(forKey: "pendingDecisions")
             await clearDecisionAlerts(generation: generation)
         }
@@ -226,11 +226,10 @@ final class AppModel: ObservableObject {
         if canNotify { InboxNotifications.scheduleBackgroundRefresh() }
     }
 
-    private func publishDecisions(_ current: Set<PendingDecision>, generation: UUID) async {
+    private func publishDecisions(_ scanned: [String: Set<PendingDecision>], activeRepos: Set<String>, generation: UUID) async {
         guard !Task.isCancelled, generation == workspaceGeneration, newDecisionAlerts else { return }
-        let count = PendingDecision.newCount(previous: pendingDecisions, current: current)
-        pendingDecisions = current
-        defaults.set(try? JSONEncoder().encode(current), forKey: "pendingDecisions")
+        let count = pendingDecisions.update(scanned: scanned, activeRepos: activeRepos)
+        defaults.set(try? JSONEncoder().encode(pendingDecisions), forKey: "pendingDecisions")
         guard count > 0 else { return }
         let id = "boss-decision-\(UUID().uuidString)"
         let message = count == 1 ? "A new decision is waiting." : "\(count) new decisions are waiting."
@@ -277,14 +276,15 @@ final class AppModel: ObservableObject {
             taskRepos = registry
             let activeSources = sources
             var open: [Issue] = [], done: [Issue] = []
-            var pending: Set<PendingDecision> = []
-            var completeDecisionScan = true
+            var scanned: [String: Set<PendingDecision>] = [:]
             let previous = Dictionary(issues.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
             for (i, src) in activeSources.enumerated() {
                 do {
                     try Task.checkCancellation()
                     guard generation == workspaceGeneration else { return }
                     var list = try await src.openIssues()
+                    var pending: Set<PendingDecision> = []
+                    var completeDecisionScan = true
                     let claims = background ? [:] : (try? await src.claims(Set(list.map(\.number)))) ?? [:]
                     for j in list.indices {
                         try Task.checkCancellation()
@@ -305,6 +305,7 @@ final class AppModel: ObservableObject {
                             }
                         }
                     }
+                    if trackDecisions && completeDecisionScan { scanned[src.repo.lowercased()] = pending }
                     open += list
                     if !background { done += (try? await src.completedIssues()) ?? [] }
                 } catch {
@@ -322,14 +323,14 @@ final class AppModel: ObservableObject {
                 defaults.set(try? JSONEncoder().encode(open), forKey: "issues")
                 defaults.set(try? JSONEncoder().encode(registry), forKey: "taskRepos")
                 defaults.set(owner, forKey: "me")
-                if failures.isEmpty, defaults === UserDefaults.standard, let lastSync {
+                if defaults === UserDefaults.standard, let lastSync {
                     let decisions = open.filter { $0.status == "input-needed" && $0.belongsTo(owner) }
                     let oldest = decisions.compactMap { parseDate($0.decisionDate) }.min()
                     DecisionSnapshotStore.write(DecisionSnapshot(count: decisions.count, oldestWaitingSince: oldest, updatedAt: lastSync))
                     WidgetCenter.shared.reloadAllTimelines()
                 }
-                if trackDecisions && completeDecisionScan && failures.isEmpty {
-                    await publishDecisions(pending, generation: generation)
+                if trackDecisions {
+                    await publishDecisions(scanned, activeRepos: Set(activeSources.map { $0.repo.lowercased() }), generation: generation)
                 }
             }
         } catch {

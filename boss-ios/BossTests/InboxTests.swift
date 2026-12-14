@@ -36,6 +36,21 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(PendingDecision.newCount(previous: [new], current: [reopened]), 1)
     }
 
+    func testAlertBaselineRetainsUnavailableReposAndAdvancesAccessibleRepos() throws {
+        let oldCard = Comment(id: 101, author: "agent", body: CARD_MARK, createdAt: "", url: "")
+        let nextCard = Comment(id: 102, author: "agent", body: CARD_MARK, createdAt: "", url: "")
+        let old = try XCTUnwrap(PendingDecision(issue: issue, comments: [oldCard]))
+        let new = try XCTUnwrap(PendingDecision(issue: issue, comments: [nextCard]))
+        var baseline = DecisionAlertBaseline()
+        let active: Set<String> = ["team/home", "team/shared", "team/unseen"]
+        XCTAssertEqual(baseline.update(scanned: ["team/home": [old], "team/shared": [old]], activeRepos: active), 0)
+        XCTAssertEqual(baseline.update(scanned: ["team/home": [new]], activeRepos: active), 1)
+        let encoded = try JSONEncoder().encode(baseline)
+        baseline = try JSONDecoder().decode(DecisionAlertBaseline.self, from: encoded)
+        XCTAssertEqual(baseline.update(scanned: ["team/home": [new], "team/shared": [old], "team/unseen": [new]], activeRepos: active), 0)
+        XCTAssertEqual(baseline.update(scanned: ["team/shared": [new]], activeRepos: active), 1)
+    }
+
     func testDailyReminderTriggerUsesLocalWallTime() throws {
         let trigger = try XCTUnwrap(DailyReminderTime(hour: 7, minute: 35)).trigger
         XCTAssertTrue(trigger.repeats)
