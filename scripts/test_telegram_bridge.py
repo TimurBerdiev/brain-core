@@ -396,6 +396,22 @@ class NotificationTests(unittest.TestCase):
     def supersede(self, ident=11):
         self.gh.comments[12].append(card(ident))
 
+    def test_slow_scans_do_not_starve_alert_and_digest_deliveries(self):
+        self.restart(TELEGRAM_DIGEST_TIME="09:00")
+        self.drain()
+        self.supersede()
+        scan = self.notifier.scan
+
+        def slow_scan(*args):
+            scan(*args)
+            self.now += self.notifier.interval + 1
+
+        with patch.object(self.notifier, "scan", side_effect=slow_scan):
+            self.at("2026-01-05T08:00:00+00:00")
+        self.assertCountEqual((p["text"] for p in self.sends()),
+                              ["A Brain decision is waiting.", "Brain daily digest · 1 waiting"])
+        self.assertEqual(len(self.markers()), 1)
+
     def test_baseline_new_legacy_and_superseding_alert_once_without_leaking_card(self):
         self.drain()
         self.assertEqual(self.sends(), [])

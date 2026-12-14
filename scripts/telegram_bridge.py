@@ -699,21 +699,23 @@ class Notifications:
         baselined, blocked = self.store.notification_schedule(self.scope)
         if now < blocked:
             return False
-        if now >= self.next_scan:
-            self.next_scan = now + self.interval
+        row = self.store.next_notification((self.scope, self.workspace), now,
+                                           self.mode != "off", self.digest_time is not None)
+        if row is None:
+            if now < self.next_scan:
+                return False
+            retry_after = 0
             try:
                 self.scan(now, baselined)
             except RemoteError as error:
                 if error.rate_limited:
-                    self.next_scan = max(self.next_scan, int(self.inbox.clock()) + (error.retry_after or 60))
-                    with self.store.db:
-                        self.store.block_notifications(self.scope, self.next_scan)
+                    retry_after = error.retry_after or 60
                 LOG.warning("Telegram notification scan failed; retry scheduled")
+            self.next_scan = int(self.inbox.clock()) + max(self.interval, retry_after)
+            if retry_after:
+                with self.store.db:
+                    self.store.block_notifications(self.scope, self.next_scan)
             return True
-        row = self.store.next_notification((self.scope, self.workspace), now,
-                                           self.mode != "off", self.digest_time is not None)
-        if row is None:
-            return False
         try:
             if row[3] == "queued":
                 self.send(row, now)
