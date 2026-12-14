@@ -7,7 +7,7 @@ import threading
 import unittest
 from contextlib import redirect_stdout
 from copy import deepcopy
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead
 from http.server import HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -126,6 +126,17 @@ class DecisionTests(unittest.TestCase):
                 for marker in ("<!-- answer -->", "<!-- question -->"):
                     self.assertEqual(bridge.decision(issue(), [original, {"body": marker}])["question"], "Ship it?")
                     self.assertIsNone(bridge.decision(issue(), [original, {"body": marker}])["generation"])
+
+
+class TransportTests(unittest.TestCase):
+    def test_truncated_response_is_retryable_transport_error(self):
+        with patch.object(bridge, "build_opener") as build:
+            response = build.return_value.open.return_value.__enter__.return_value
+            response.read.side_effect = IncompleteRead(b'{"ok":', 5)
+            with self.assertRaises(bridge.RemoteError) as error:
+                bridge.request_json("https://api.telegram.org/example", "POST", {})
+        self.assertIsNone(error.exception.status)
+        self.assertFalse(error.exception.rejected)
 
 
 class InboxTests(unittest.TestCase):

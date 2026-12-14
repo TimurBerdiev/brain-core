@@ -12,6 +12,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -58,9 +59,12 @@ def request_json(url, method, payload=None, headers=None):
             return json.load(response)
     except HTTPError as error:
         with error:
-            unchanged = error.code == 400 and b"message is not modified" in error.read(4096)
+            try:
+                unchanged = error.code == 400 and b"message is not modified" in error.read(4096)
+            except IncompleteRead:
+                unchanged = False
         raise RemoteError(error.code, unchanged) from None
-    except (URLError, OSError, ValueError):
+    except (IncompleteRead, URLError, OSError, ValueError):
         raise RemoteError() from None
 
 
