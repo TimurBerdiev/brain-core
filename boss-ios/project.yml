@@ -50,6 +50,8 @@ targets:
       path: Config/Widget-Info.plist
       properties:
         CFBundleDisplayName: Brain inbox
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         BossAppGroup: $(BOSS_APP_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
