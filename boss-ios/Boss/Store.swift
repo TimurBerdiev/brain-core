@@ -74,10 +74,14 @@ final class AppModel: ObservableObject {
             if let data = defaults.data(forKey: "taskRepos") {
                 taskRepos = (try? JSONDecoder().decode([String: TaskRepo].self, from: data)) ?? [:]
             }
-            if let data = defaults.data(forKey: "issues"), let cached = try? JSONDecoder().decode([Issue].self, from: data) {
-                issues = cached.filter { $0.repo.isEmpty || $0.requiresAssignee != nil }
-            }
+            issues = cachedIssues
         }
+    }
+
+    private var cachedIssues: [Issue] {
+        guard let data = defaults.data(forKey: "issues"),
+              let cached = try? JSONDecoder().decode([Issue].self, from: data) else { return [] }
+        return cached.filter { $0.repo.isEmpty || $0.requiresAssignee != nil }
     }
 
     var configured: Bool { demo || (!repo.isEmpty && !token.isEmpty) }
@@ -276,6 +280,7 @@ final class AppModel: ObservableObject {
             taskRepos = registry
             let activeSources = sources
             var open: [Issue] = [], done: [Issue] = []
+            var unloadedTaskRepos = Set(activeSources.dropFirst().map { $0.repo.lowercased() })
             var scanned: [String: Set<PendingDecision>] = [:]
             let previous = Dictionary(issues.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
             for (i, src) in activeSources.enumerated() {
@@ -307,6 +312,7 @@ final class AppModel: ObservableObject {
                     }
                     if trackDecisions && completeDecisionScan { scanned[src.repo.lowercased()] = pending }
                     open += list
+                    unloadedTaskRepos.remove(src.repo.lowercased())
                     if !background { done += (try? await src.completedIssues()) ?? [] }
                 } catch {
                     if i == 0 { throw error }
@@ -320,13 +326,13 @@ final class AppModel: ObservableObject {
             error = failures.isEmpty ? nil : "Skipped " + failures.joined(separator: "; ")
             lastSync = Date()
             if !isDemo {
-                defaults.set(try? JSONEncoder().encode(open), forKey: "issues")
+                let cached = unloadedTaskRepos.isEmpty ? [] : cachedIssues
+                let snapshotRefresh = InboxSnapshotRefresh(open: open, cached: cached, failedRepos: unloadedTaskRepos)
+                defaults.set(try? JSONEncoder().encode(snapshotRefresh.issues), forKey: "issues")
                 defaults.set(try? JSONEncoder().encode(registry), forKey: "taskRepos")
                 defaults.set(owner, forKey: "me")
                 if defaults === UserDefaults.standard, let lastSync {
-                    let decisions = open.filter { $0.status == "input-needed" && $0.belongsTo(owner) }
-                    let oldest = decisions.compactMap { parseDate($0.decisionDate) }.min()
-                    DecisionSnapshotStore.write(DecisionSnapshot(count: decisions.count, oldestWaitingSince: oldest, updatedAt: lastSync))
+                    DecisionSnapshotStore.write(snapshotRefresh.snapshot(owner: owner, updatedAt: lastSync))
                     WidgetCenter.shared.reloadAllTimelines()
                 }
                 if trackDecisions {
@@ -373,5 +379,19 @@ final class AppModel: ObservableObject {
     func move(_ issue: Issue, to status: String, waitingOn: String?, checkAfter: String?) async throws {
         try await (try source(for: issue)).setStatus(issue, status, waitingOn: waitingOn, checkAfter: checkAfter)
         await refresh()
+    }
+}
+
+struct InboxSnapshotRefresh {
+    let issues: [Issue]
+
+    init(open: [Issue], cached: [Issue], failedRepos: Set<String>) {
+        issues = open + cached.filter { failedRepos.contains($0.repo.lowercased()) }
+    }
+
+    func snapshot(owner: String, updatedAt: Date) -> DecisionSnapshot {
+        let decisions = issues.filter { $0.status == "input-needed" && $0.belongsTo(owner) }
+        let oldest = decisions.compactMap { parseDate($0.decisionDate) }.min()
+        return DecisionSnapshot(count: decisions.count, oldestWaitingSince: oldest, updatedAt: updatedAt)
     }
 }

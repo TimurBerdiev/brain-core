@@ -17,6 +17,36 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(DecisionSnapshot.self, from: JSONEncoder().encode(empty)), empty)
     }
 
+    func testSnapshotKeepsCachedDecisionsUntilTheirRepoLoads() throws {
+        var waiting = issue
+        waiting.repo = "Team/Unavailable"
+        waiting.requiresAssignee = true
+        waiting.assignees = ["owner"]
+        waiting.waitingSince = "2026-01-01T00:00:00Z"
+        let oldest = try XCTUnwrap(waiting.waitingSince.flatMap(parseDate))
+        var someoneElses = waiting
+        someoneElses.number += 1
+        someoneElses.assignees = ["other"]
+        var removed = waiting
+        removed.repo = "team/removed"
+        let now = Date(timeIntervalSince1970: 1_770_000_000)
+        let failed = InboxSnapshotRefresh(open: [], cached: [waiting, someoneElses, issue, removed],
+                                          failedRepos: ["team/unavailable"])
+        XCTAssertEqual(failed.issues, [waiting, someoneElses])
+        XCTAssertEqual(failed.snapshot(owner: "owner", updatedAt: now),
+                       DecisionSnapshot(count: 1, oldestWaitingSince: oldest, updatedAt: now))
+
+        let cached = try JSONDecoder().decode([Issue].self, from: JSONEncoder().encode(failed.issues))
+        let partial = InboxSnapshotRefresh(open: [issue], cached: cached, failedRepos: ["team/unavailable"])
+        XCTAssertEqual(partial.snapshot(owner: "owner", updatedAt: now),
+                       DecisionSnapshot(count: 2, oldestWaitingSince: oldest, updatedAt: now))
+
+        let recovered = InboxSnapshotRefresh(open: [issue], cached: partial.issues, failedRepos: [])
+        XCTAssertEqual(recovered.issues, [issue])
+        XCTAssertEqual(recovered.snapshot(owner: "owner", updatedAt: now),
+                       DecisionSnapshot(count: 1, oldestWaitingSince: parseDate(issue.updatedAt), updatedAt: now))
+    }
+
     func testNewCardDiffAndBaseline() throws {
         let first = Comment(id: 101, author: "agent", body: CARD_MARK, createdAt: "2026-01-01T00:00:00Z", url: "")
         let next = Comment(id: 102, author: "agent", body: CARD_MARK, createdAt: "2026-01-02T00:00:00Z", url: "")
