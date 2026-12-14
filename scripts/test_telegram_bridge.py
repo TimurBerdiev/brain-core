@@ -328,6 +328,31 @@ class InboxTests(unittest.TestCase):
 
 
 class WebhookTests(unittest.TestCase):
+    def test_whoami_prints_only_pairing_ids_using_only_the_bot_token(self):
+        code = "a-private-pairing-code"
+        message = {"text": f"/start {code}", "from": {"id": 123, "first_name": "Not printed"},
+                   "chat": {"id": 456, "type": "private"}}
+        with patch.object(bridge, "Telegram") as telegram, \
+                patch.dict(bridge.os.environ, {"TELEGRAM_BOT_TOKEN": "123:fake-token"}, clear=True), \
+                patch("sys.argv", ["telegram_bridge.py", "--whoami", code]), redirect_stdout(io.StringIO()) as out:
+            telegram.return_value.call.return_value = [
+                {"message": {**message, "text": "/start"}},
+                {"message": {**message, "chat": {"id": -100, "type": "group"}}},
+                {"message": message},
+            ]
+            bridge.main()
+        telegram.return_value.call.assert_called_once_with("getUpdates", timeout=0, allowed_updates=["message"])
+        self.assertEqual(out.getvalue(), "TELEGRAM_USER_ID=123\nTELEGRAM_CHAT_ID=456\n")
+
+    def test_pairing_fails_closed_when_more_than_one_chat_matches(self):
+        telegram = Mock()
+        telegram.call.return_value = [
+            {"message": {"text": "/start test-code", "from": {"id": n}, "chat": {"id": n, "type": "private"}}}
+            for n in (123, 456)
+        ]
+        with self.assertRaisesRegex(ValueError, "exactly one chat must match"):
+            bridge.private_chat_ids(telegram, "test-code")
+
     def test_http_path_secret_and_payload_limits(self):
         inbox = Mock()
         inbox.receive.return_value = 200
@@ -335,16 +360,18 @@ class WebhookTests(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
 
-            def send(body, secret=None, path="/telegram"):
+            def send(body, secret=None, path="/telegram", method="POST"):
                 conn = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
                 headers = {"X-Telegram-Bot-Api-Secret-Token": secret} if secret is not None else {}
                 try:
-                    conn.request("POST", path, body=body, headers=headers)
+                    conn.request(method, path, body=body, headers=headers)
                     return conn.getresponse().status
                 finally:
                     conn.close()
 
             try:
+                self.assertEqual(send(None, path="/healthz", method="GET"), 200)
+                self.assertEqual(send(None, method="GET"), 404)
                 self.assertEqual(send(b"{}", path="/wrong"), 404)
                 self.assertEqual(send(b"{}"), 403)
                 self.assertEqual(send(b"{}", "wrong"), 403)
