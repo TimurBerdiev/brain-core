@@ -4,7 +4,8 @@ kill_signal = "SIGINT"
 kill_timeout = 30
 
 [build]
-  dockerfile = "deploy/telegram/Dockerfile"
+  dockerfile = "Dockerfile"
+  ignorefile = "Dockerfile.dockerignore"
 
 [deploy]
   strategy = "immediate"
