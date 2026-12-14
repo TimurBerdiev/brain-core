@@ -1,12 +1,25 @@
 import SwiftUI
 
+enum InboxDestination: Hashable {
+    case task(String)
+    case search
+    case settings
+}
+
 struct RootView: View {
     @EnvironmentObject var model: AppModel
+    @State private var path: [InboxDestination] = []
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             if model.configured { ListScreen() } else { SettingsScreen(firstRun: true) }
         }
         .id(model.configured)
+        .onChange(of: model.configured) { _, _ in path.removeAll() }
+        .onOpenURL { url in
+            guard url.scheme == "boss", url.host == "inbox" else { return }
+            path.removeAll()
+            Task { await model.refresh() }
+        }
     }
 }
 
@@ -38,14 +51,20 @@ struct ListScreen: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Boss")
-        .navigationDestination(for: String.self) { DetailScreen(key: $0) }
+        .navigationDestination(for: InboxDestination.self) { destination in
+            switch destination {
+            case .task(let key): DetailScreen(key: key)
+            case .search: SearchScreen()
+            case .settings: SettingsScreen(firstRun: false)
+            }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                NavigationLink { SearchScreen() } label: { Image(systemName: "magnifyingglass") }.accessibilityIdentifier("search")
+                NavigationLink(value: InboxDestination.search) { Image(systemName: "magnifyingglass") }.accessibilityIdentifier("search")
                 Button { Task { await model.refresh() } } label: {
                     if model.loading { ProgressView() } else { Image(systemName: "arrow.clockwise") }
                 }.accessibilityIdentifier("refresh")
-                NavigationLink { SettingsScreen(firstRun: false) } label: { Image(systemName: "gearshape") }.accessibilityIdentifier("settings")
+                NavigationLink(value: InboxDestination.settings) { Image(systemName: "gearshape") }.accessibilityIdentifier("settings")
             }
         }
         .refreshable { await model.refresh() }
@@ -118,7 +137,7 @@ struct CollapsibleSection: View {
 struct TaskRow: View {
     let issue: Issue
     var body: some View {
-        NavigationLink(value: issue.key) {
+        NavigationLink(value: InboxDestination.task(issue.key)) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Circle().fill(Theme.status(issue.status)).frame(width: 8, height: 8)
@@ -201,6 +220,28 @@ struct SettingsScreen: View {
                     }
                 }.disabled(repo.trimmed.isEmpty || token.trimmed.isEmpty || checking)
                 if let result { Text(result).font(.footnote) }
+            }
+            if model.canNotify, !firstRun {
+                Section {
+                    Toggle("Daily reminder", isOn: Binding(
+                        get: { model.dailyReminder },
+                        set: { enabled in Task { await model.updateDailyReminder(enabled: enabled, time: model.reminderTime) } }))
+                    if model.dailyReminder {
+                        DatePicker("Reminder time", selection: Binding(
+                            get: { model.reminderTime },
+                            set: { time in Task { await model.updateDailyReminder(enabled: true, time: time) } }),
+                            displayedComponents: .hourAndMinute)
+                    }
+                    Toggle("New decisions found on refresh", isOn: Binding(
+                        get: { model.newDecisionAlerts },
+                        set: { enabled in Task { await model.updateNewDecisionAlerts(enabled) } }))
+                    if let error = model.notificationError { Text(error).font(.footnote).foregroundStyle(.secondary) }
+                } header: {
+                    Text("Notifications")
+                } footer: {
+                    Text("New-decision alerts are local, not push. Boss checks on open and when iOS allows a background refresh.")
+                }
+                .disabled(model.updatingNotifications)
             }
             Section {
                 Button("Try with sample tasks") { model.useDemo(); if !firstRun { dismiss() } }.accessibilityIdentifier("tryDemo")

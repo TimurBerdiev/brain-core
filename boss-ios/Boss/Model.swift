@@ -30,6 +30,8 @@ struct Issue: Codable, Hashable, Identifiable {
     /// The repo's name in repos.yaml.
     var repoAlias: String = ""
     var assignees: [String] = []
+    var requiresAssignee: Bool? = nil
+    var waitingSince: String? = nil
 
     var id: String { key }
     var key: String { taskKey(repo, number) }
@@ -44,10 +46,13 @@ struct Issue: Codable, Hashable, Identifiable {
     var waitingOn: String { field(body, "Waiting on") }
     var checkAfter: String { field(body, "Check after") }
     var priority: Int { (1...3).first { labels.contains("p\($0)") } ?? 2 }
+    var decisionPriority: Int { (1...3).first { labels.contains("p\($0)") } ?? 4 }
+    var decisionDate: String { waitingSince.flatMap { $0.isEmpty ? nil : $0 } ?? updatedAt }
 
-    /// Unassigned counts as the owner's, as in task.py.
     func belongsTo(_ me: String) -> Bool {
-        assignees.isEmpty || me.isEmpty || assignees.contains { $0.caseInsensitiveCompare(me) == .orderedSame }
+        if assignees.isEmpty { return requiresAssignee != true }
+        if me.isEmpty { return requiresAssignee != true }
+        return assignees.contains { $0.caseInsensitiveCompare(me) == .orderedSame }
     }
 
     /// Workstreams from `ws:<name>` labels, plus the one a task repo other than home stands for.
@@ -271,7 +276,20 @@ func grouped(_ issues: [Issue], me: String = "") -> [(String, [Issue])] {
         if $0.priority != $1.priority { return $0.priority < $1.priority }
         return $0.number < $1.number
     }
-    return OPEN.map { st in (st, sorted.filter { section($0) == st }) }
+    return OPEN.map { st in
+        let group = sorted.filter { section($0) == st }
+        guard st == "input-needed" else { return (st, group) }
+        return (st, group.sorted {
+            if $0.decisionPriority != $1.decisionPriority { return $0.decisionPriority < $1.decisionPriority }
+            if $0.decisionDate != $1.decisionDate {
+                if $0.decisionDate.isEmpty { return false }
+                if $1.decisionDate.isEmpty { return true }
+                return $0.decisionDate < $1.decisionDate
+            }
+            if $0.number != $1.number { return $0.number < $1.number }
+            return $0.key < $1.key
+        })
+    }
 }
 
 /// Search every status and assignee: exact numbers first, then title, then body matches.
@@ -305,16 +323,19 @@ func searchIssues(_ issues: [Issue], _ query: String) -> [Issue] {
 
 // MARK: registry files
 
-/// The task repos besides home from repos.yaml: name -> owner/name, for entries with `tasks: true` or `tasks: assigned`.
-/// A small reader for the registry's block-mapping layout (`repos:` → `<name>:` → `remote:` / `tasks:`).
-func taskReposOf(_ yaml: String) -> [String: String] {
-    var out: [String: String] = [:]
+struct TaskRepo: Codable, Equatable {
+    var repo: String
+    var requiresAssignee: Bool
+}
+
+func taskReposOf(_ yaml: String) -> [String: TaskRepo] {
+    var out: [String: TaskRepo] = [:]
     var inRepos = false, reposIndent = -1, entryIndent = -1
     var name: String?, remote: String?, tasks: String?
     func flush() {
         if let n = name, let r = remote, tasks == "true" || tasks == "assigned",
            let m = r.firstMatch(of: /github\.com[:\/]([^\/]+\/[^\/]+?)(?:\.git)?\/?$/) {
-            out[n] = String(m.1)
+            out[n] = TaskRepo(repo: String(m.1), requiresAssignee: tasks == "assigned")
         }
         name = nil; remote = nil; tasks = nil
     }

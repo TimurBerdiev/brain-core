@@ -4,6 +4,10 @@ Brain Core uses [semantic versioning](https://semver.org) from v0.1.0 on: a mino
 
 Update a workspace with `scripts/core.sh pull` (or `git subtree pull --prefix=core https://github.com/rawmahn/brain-core.git main --squash`). The Boss app has its own builds (`boss-<n>` on [Releases](https://github.com/rawmahn/brain-core/releases)).
 
+## Unreleased
+
+- **Boss for iPhone:** native decision widget, opt-in local reminders and refresh alerts, and priority/age ordering for decisions. GitHub remains the source of truth; alerts are local, not APNs.
+
 ## v0.2.0 (2026-12-08)
 
 Building blocks to bootstrap a Brain from parts, agents on Sprites, and a Boss app that shows what your agents did.
