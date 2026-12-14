@@ -16,7 +16,12 @@ For lasting outcomes, read the matching shared issues before writing. Turn
 actionable discussion into issues or update existing issues rather than
 duplicating them. Use `idea`, `task`, or `decision` plus one status label:
 `ready`, `on-hold`, `backlog`, or `input-needed`. Include the source message
-link or ID where available. Track agreed owners, blockers, and next steps in
+link or ID where available. Start every new issue body with the exact line
+`<!-- telegram-group:<chat_id> -->` followed by a newline. Replace
+`<chat_id>` with the signed numeric `chat_id` from the relay envelope,
+including its leading minus sign, without angle brackets. Preserve that
+first line when editing an issue so `/list` and `/owner` can find it.
+Track agreed owners, blockers, and next steps in
 the issue; do not assume a Telegram handle is a GitHub login. Append a short
 `- HH:MM · #issue · what changed` line to `activity/YYYY-MM-DD.md` (Europe/Vienna)
 for each lasting update. Do not store full transcripts or invent decisions.
