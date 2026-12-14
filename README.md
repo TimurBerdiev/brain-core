@@ -70,6 +70,8 @@ The Slack caller posts `live_card.message` from `create` and records its timesta
 
 Send `/inbox` to your private bot, open a pending decision, and tap an option. The bot records the answer on the GitHub issue, moves it to `ready` for your usual worker, and replaces the buttons with a receipt. Plain questions, notes and Ask go through the GitHub link.
 
+Send `/tasks` to browse open tasks in **Ready**, **On hold**, or **Backlog**, ordered by priority. Open a task to move it, set its priority, or view it in GitHub. To put a task on hold, reply to the bot's prompt with the condition it is waiting on. Changes are saved to GitHub and shown on the original task card. Waiting decisions stay in `/inbox`. If an issue changed since you opened it, review the refreshed card before trying again.
+
 For the private Fly.io pilot, follow the [Fly deployment and pairing runbook](deploy/telegram/README.md).
 
 1. Create a dedicated bot with [@BotFather](https://t.me/BotFather), disable group joins and leave inline mode off. Start it in your private chat. Before registering a webhook, verify your numeric user and private chat IDs from that update using Telegram's official Bot API on a trusted machine; do not use third-party ID lookup bots or log the Bot API URL. Using the inbox sends selected private issue text to Telegram's cloud; only enable it if that is acceptable.

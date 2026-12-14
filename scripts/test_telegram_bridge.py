@@ -37,6 +37,7 @@ class FakeGitHub:
         self.events = {}
         self.requests = []
         self.fail_patch = False
+        self.after_label = None
         self.fail_post = None
         self.fail_list = False
         self.after_post = None
@@ -55,6 +56,8 @@ class FakeGitHub:
                 raise bridge.RemoteError(503)
             return deepcopy(list(self.issues.values())[(page - 1) * 100:page * 100])
         number = int(path[0])
+        if number not in self.issues:
+            raise bridge.RemoteError(404)
         if path[1:] == ["events"]:
             return deepcopy(self.events.get(number, []))
         if path[1:] == ["comments"]:
@@ -70,11 +73,24 @@ class FakeGitHub:
                     raise bridge.RemoteError()
                 return deepcopy(self.comments[number][-1])
             return deepcopy(self.comments.get(number, [])[(page - 1) * 100:page * 100])
+        if path[1:2] == ["labels"]:
+            labels = task.labels(self.issues[number])
+            if method == "POST":
+                labels.update(payload["labels"])
+            else:
+                assert method == "DELETE"
+                labels.remove(path[2])
+            self.issues[number]["labels"] = [{"name": name} for name in sorted(labels)]
+            if self.after_label:
+                self.after_label(method)
+            return deepcopy(self.issues[number]["labels"])
         if method == "PATCH":
-            if self.fail_patch:
-                self.fail_patch = False
+            fail, self.fail_patch = self.fail_patch, False
+            if fail and fail != "after":
                 raise bridge.RemoteError(503)
-            self.issues[number].update(body=payload["body"], labels=[{"name": name} for name in payload["labels"]])
+            self.issues[number].update(**{**payload, "labels": [{"name": name} for name in payload["labels"]]})
+            if fail == "after":
+                raise bridge.RemoteError()
         return deepcopy(self.issues[number])
 
 
@@ -352,6 +368,173 @@ class InboxTests(unittest.TestCase):
                 self.assertTrue(self.inbox.run_next())
         self.assertIn("Could not finish", self.tg.display["text"])
         self.assertEqual(sum(method == "sendMessage" for method, _ in self.tg.requests), 1)
+
+
+class TaskTests(unittest.TestCase):
+    setUp = InboxTests.setUp
+    start = InboxTests.start
+    restart = InboxTests.restart
+    event = InboxTests.event
+    deliver = InboxTests.deliver
+
+    def add_task(self, number=25, labels=("ready", "p1", "ws:test"), **fields):
+        self.gh.issues[number] = issue(number, labels, title=f"Task {number}", **fields)
+        return self.gh.issues[number]
+
+    def open_tasks(self):
+        event = self.event()
+        event["message"]["text"] = "/tasks"
+        self.deliver(event)
+
+    def tap(self, label, **fields):
+        self.deliver(self.event(self.tg.button(label), **fields))
+
+    def open_task(self):
+        self.add_task()
+        self.open_tasks()
+        self.tap("P1 · #25")
+
+    def reply(self, prompt, text, **fields):
+        event = self.event(**fields)
+        event["message"].update(text=text, reply_to_message={"message_id": prompt})
+        return event
+
+    def visible_tasks(self):
+        return [button["text"] for row in self.tg.display["reply_markup"]["inline_keyboard"] for button in row
+                if button["text"].startswith(("P1 · #", "P2 · #", "P3 · #"))]
+
+    def test_filters_sort_and_page_with_reload(self):
+        for number, labels in [(25, ("ready", "p3")), (26, ("ready", "p2")), (27, ()),
+                               (28, ("ready", "p1")), (29, ("ready", "p1")), (30, ("ready", "p3")),
+                               (31, ("backlog",)), (32, ("on-hold",)), (33, ("in-review", "ready"))]:
+            self.add_task(number, labels)
+        self.add_task(34, state="closed")
+        self.add_task(35, pull_request={})
+        self.gh.issues[36] = issue(36, ("ready", "p1"), ("another-user",))
+        self.open_tasks()
+        self.assertIn("Ready · 6 tasks · page 1", self.tg.display["text"])
+        self.assertEqual(self.visible_tasks(), ["P1 · #28 Task 28", "P1 · #29 Task 29", "P2 · #26 Task 26",
+                                                "P2 · #27 Task 27", "P3 · #25 Task 25"])
+        self.tap("Next")
+        self.assertEqual(self.visible_tasks(), ["P3 · #30 Task 30"])
+        del self.gh.issues[30]
+        self.tap("Reload")
+        self.assertIn("page 1", self.tg.display["text"])
+        self.tap("On hold")
+        self.assertEqual(self.visible_tasks(), ["P2 · #32 Task 32"])
+        self.tap("Backlog")
+        self.assertEqual(self.visible_tasks(), ["P2 · #31 Task 31"])
+        self.tap("Ready")
+        self.assertEqual(len(self.visible_tasks()), bridge.PAGE_SIZE)
+        self.assertEqual({method for method, *_ in self.gh.requests}, {"GET"})
+
+    def test_move_status_in_place_preserving_other_labels_and_body(self):
+        self.open_task()
+        message = self.tg.message
+        self.assertIn("Brain task · #25\n\nTask 25\n\nReady · P1", self.tg.display["text"])
+        self.assertIn({"text": "Open in GitHub", "url": "https://github.com/owner/brain/issues/25"},
+                      sum(self.tg.display["reply_markup"]["inline_keyboard"], []))
+        self.tap("Backlog")
+        current = self.gh.issues[25]
+        self.assertEqual(task.labels(current), {"backlog", "p1", "ws:test"})
+        self.assertEqual(current["body"], "## Next\n\nShip the patch.\n")
+        self.assertEqual(self.tg.display["message_id"], message)
+        self.assertIn("Moved to Backlog.", self.tg.display["text"])
+        self.tap("Ready")
+        self.assertEqual(task.labels(current), {"ready", "p1", "ws:test"})
+        self.assertIn("Moved to Ready.", self.tg.display["text"])
+
+    def test_hold_needs_a_valid_private_reply_and_survives_restart(self):
+        self.open_task()
+        card_message = self.tg.message
+        self.tap("On hold")
+        prompt = self.tg.message
+        self.assertTrue(self.tg.display["reply_markup"]["force_reply"])
+        self.assertEqual({method for method, *_ in self.gh.requests}, {"GET"})
+        self.restart()
+        for event in (self.reply(prompt, "wrong user", sender=124), self.reply(prompt, "wrong chat", chat=457),
+                      self.reply(prompt + 1, "wrong message")):
+            self.assertEqual(self.inbox.receive(event), 200)
+            self.assertFalse(self.inbox.run_next())
+        self.deliver(self.reply(prompt, "First line\nSecond line"))
+        self.assertIn("one line", self.tg.display["text"])
+        update = self.reply(prompt, "  Check the staging build  ")
+        self.deliver(update)
+        self.assertEqual(self.inbox.receive(update), 200)
+        self.assertFalse(self.inbox.run_next())
+        self.assertEqual(task.labels(self.gh.issues[25]), {"on-hold", "p1", "ws:test"})
+        self.assertEqual(self.gh.issues[25]["body"], "Waiting on: Check the staging build\n\n## Next\n\nShip the patch.\n")
+        self.assertEqual(self.tg.display["message_id"], card_message)
+        self.assertIn("Moved to On hold.", self.tg.display["text"])
+
+    def test_stale_hold_reply_cannot_move_a_task_waiting_for_a_decision(self):
+        self.open_task()
+        self.tap("On hold")
+        prompt = self.tg.message
+        self.gh.issues[25]["labels"].append({"name": "input-needed"})
+        self.deliver(self.reply(prompt, "Check the staging build"))
+        self.assertEqual({method for method, *_ in self.gh.requests}, {"GET"})
+        self.assertIn("no longer available", self.tg.display["text"])
+
+    def test_task_buttons_are_bound_to_message_allowlist_expiry_and_issue_version(self):
+        self.open_task()
+        button = self.tg.button("Backlog")
+        self.assertLessEqual(len(button.encode()), 64)
+        self.tap("Backlog", message=12345)
+        self.assertEqual(self.inbox.receive(self.event(button, sender=7)), 200)
+        self.assertFalse(self.inbox.run_next())
+        self.gh.issues[25]["body"] += "\nAn edit made in the same second.\n"
+        self.deliver(self.event(button))
+        self.assertIn("Task changed on GitHub", self.tg.display["text"])
+        self.now += bridge.ACTION_TTL
+        self.deliver(self.event(button))
+        self.assertIn("expired", self.tg.requests[-1][1]["text"])
+        self.assertEqual({method for method, *_ in self.gh.requests}, {"GET"})
+
+    def test_priority_sets_one_label_and_does_not_replace_other_issue_fields(self):
+        self.open_task()
+        issue = self.gh.issues[25]
+        before = issue["body"]
+        self.tap("P3")
+        self.assertEqual(task.labels(issue), {"ready", "p3", "ws:test"})
+        self.assertEqual(issue["body"], before)
+        self.assertIn("Priority set to P3.", self.tg.display["text"])
+        self.tap("P2")
+        self.tap("P1")
+        self.assertEqual(task.labels(issue), {"ready", "p1", "ws:test"})
+        self.assertTrue(all(path[1] == "labels" for method, path, _ in self.gh.requests if method != "GET"))
+
+    def test_priority_stops_on_concurrent_change_without_removing_new_label(self):
+        self.open_task()
+        issue = self.gh.issues[25]
+        self.gh.after_label = lambda method: issue["labels"].append({"name": "p2"})
+        self.tap("P3")
+        self.assertEqual(task.labels(issue), {"ready", "p1", "p2", "p3", "ws:test"})
+        self.assertIn("Task changed on GitHub", self.tg.display["text"])
+        self.assertNotIn("DELETE", {method for method, *_ in self.gh.requests})
+
+    def test_priority_resumes_after_applied_label_add_with_lost_response(self):
+        self.open_task()
+        self.gh.after_label = Mock(side_effect=[bridge.RemoteError(), None])
+        with self.assertLogs(bridge.LOG, level="WARNING"):
+            self.tap("P3")
+        self.restart()
+        self.now += 1
+        self.assertTrue(self.inbox.run_next())
+        self.assertEqual(task.labels(self.gh.issues[25]), {"ready", "p3", "ws:test"})
+        self.assertIn("Priority set to P3.", self.tg.display["text"])
+        self.assertEqual(sum(method == "POST" for method, *_ in self.gh.requests), 1)
+
+    def test_status_reconciles_applied_patch_with_lost_response(self):
+        self.open_task()
+        self.gh.fail_patch = "after"
+        with self.assertLogs(bridge.LOG, level="WARNING"):
+            self.tap("Backlog")
+        self.restart()
+        self.now += 1
+        self.assertTrue(self.inbox.run_next())
+        self.assertIn("Moved to Backlog.", self.tg.display["text"])
+        self.assertEqual(sum(method == "PATCH" for method, *_ in self.gh.requests), 1)
 
 
 class NotificationTests(unittest.TestCase):
