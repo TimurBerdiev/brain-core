@@ -56,6 +56,8 @@ printf '%s=%s\n' \
 
 `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` (Telegram's `secret_token`), `TELEGRAM_CALLBACK_SIGNING_KEY`, and `BRAIN_GITHUB_TOKEN` are the four credentials. The two IDs are private configuration, not credentials. Fly receives all six over standard input; don't put the values into chat, git, a dotenv file, or `fly secrets set NAME=value` arguments. Repo, owner, and volume path are set in `fly.toml`.
 
+The pilot defaults to generic private alerts and a count-only digest at 09:00 Europe/Vienna. To override them, set the [notification environment variables](../../README.md#telegram-decision-inbox) in `fly.toml`'s `[env]`; no additional credentials are needed. Keep the same `/data` volume across deployments to preserve deduplication.
+
 ## 3. Deploy, register, and smoke test
 
 From the same subshell and repo root (use a local Docker engine to build):
