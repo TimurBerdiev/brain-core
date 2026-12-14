@@ -79,6 +79,15 @@ class GroupTests(unittest.TestCase):
         self.assertFalse(self.bridge.run_next())
         self.assertEqual(self.request.call_count, 1)
 
+    def test_long_commands_and_reply_captures_are_rejected_without_writes(self):
+        options = " | ".join(["q" * 300] + ["a" * 100] * 12)
+        for update in (self.update("/task " + "x" * 1500), self.update("/vote " + options),
+                       self.update("/idea", reply_to_message={"message_id": 7, "text": "x" * 1501})):
+            self.deliver(update)
+            self.assertIn("Please use shorter text", self.telegram.call.call_args.kwargs["text"])
+        self.request.assert_not_called()
+        self.assertTrue(all(args == ("sendMessage",) for args, _ in self.telegram.call.call_args_list))
+
     def test_owner_note_and_list_only_use_same_chat_items(self):
         mine = {"number": 3, "title": "My idea", "labels": [{"name": "idea"}],
                 "body": f"<!-- telegram-group:{CHAT} -->\n\nDetails"}

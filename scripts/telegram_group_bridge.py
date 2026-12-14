@@ -26,6 +26,7 @@ HANDLE = re.compile(r"[A-Za-z0-9_]{1,32}")
 UPDATES = ["message", "poll"]
 VIENNA = ZoneInfo("Europe/Vienna")
 RELAY_TTL = 86400
+MAX_COMMAND_TEXT = 1500
 DEFAULT_DEVIN_ORG = "org-77916ae30f2a4f9994268edbcbf3355e"
 DEFAULT_PUBLIC_URL = "https://brain-telegram-group.fly.dev"
 
@@ -285,7 +286,7 @@ class Group:
             return 200
         if chat_id not in self.chats or "sender_chat" in message:
             return 200
-        text = clean(message.get("text"))
+        text = clean(message.get("text"), None)
         reply = message.get("reply_to_message")
         reply = reply if isinstance(reply, dict) else {}
         event = {"chat": chat_id, "message": mid, "update": update_id}
@@ -298,14 +299,16 @@ class Group:
                 return 200
             if verb not in (*KINDS, "owner", "vote", "list"):
                 return 200
+            too_long = len(text) > MAX_COMMAND_TEXT
             argument = text[command.end():].strip()
             source, source_id = message, mid
             if verb in KINDS and not argument and type(reply.get("message_id")) is int and reply["message_id"] > 0:
-                argument = clean(reply.get("text") or reply.get("caption"))
+                argument = clean(reply.get("text") or reply.get("caption"), None)
+                too_long = too_long or len(argument) > MAX_COMMAND_TEXT
                 if isinstance(reply.get("from"), dict) and type(reply["from"].get("id")) is int:
                     source, source_id = reply, reply["message_id"]
             source = source_text(source, chat_id, source_id)
-            event.update(command=verb, argument=argument, source=source)
+            event.update(command=verb, argument="" if too_long else argument, source=source, too_long=too_long)
         else:
             author = reply.get("from")
             replied = isinstance(author, dict) and author.get("id") == self.bot["id"]
@@ -314,7 +317,7 @@ class Group:
                 return 200
             event["mention"] = True
             if self.relay:
-                event.update(text=text, quoted=clean(reply.get("text") or reply.get("caption"), 500),
+                event.update(text=text[:1500], quoted=clean(reply.get("text") or reply.get("caption"), 500),
                              title=clean(chat.get("title"), 150),
                              sender={"id": sender["id"], "username": clean(sender.get("username"), 32),
                                      "display_name": clean(" ".join(clean(sender.get(key), 75) for key in
@@ -353,6 +356,9 @@ class Group:
                 self.send(event, text="Agent budget reached for today; commands still work.")
             return
         verb, argument = event["command"], event["argument"]
+        if event.get("too_long"):
+            self.send(event, text=f"Please use shorter text (maximum {MAX_COMMAND_TEXT} characters).")
+            return
         if verb in KINDS:
             if not argument:
                 self.send(event, text=f"Use /{verb} followed by text, or reply to a message with /{verb}.")
