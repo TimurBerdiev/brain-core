@@ -279,6 +279,26 @@ class InboxTests(unittest.TestCase):
         self.deliver(self.private_text("next day"))
         self.assertEqual(self.relay_request.call_count, 2)
 
+    def test_private_relay_reuses_reservation_until_forward_is_confirmed(self):
+        self.enable_relay(limit=1)
+        update = self.private_text("Send this once", message=64)
+        self.assertEqual(self.inbox.receive(update), 200)
+        relay_id = self.inbox.store.reserve_relay(self.inbox.relay_scope, update["update_id"], 64, self.now, 1)
+        self.restart()
+        self.relay_request.side_effect = [bridge.RemoteError(503), {}]
+        self.assertTrue(self.inbox.run_next())
+        self.restart()
+        self.assertFalse(self.inbox.run_next())
+        self.now += 1
+        update_id, payload, _, message = self.inbox.store.next(self.now)
+        self.inbox.process(update_id, json.loads(payload), message)
+        self.restart()
+        self.assertTrue(self.inbox.run_next())
+        sent_ids = [json.loads(call.args[2]["message"].splitlines()[1])["relay_id"]
+                    for call in self.relay_request.call_args_list]
+        self.assertEqual(sent_ids, [relay_id, relay_id])
+        self.assertFalse(self.inbox.run_next())
+
     def test_private_reply_is_bound_deduplicated_and_retried_after_restart(self):
         self.enable_relay()
         self.deliver(self.private_text("First", message=61))

@@ -95,7 +95,8 @@ framed as untrusted data. The Chief of Staff returns one private reply within
 `Authorization: Bearer $TELEGRAM_COS_REPLY_TOKEN`. The destination is fixed by
 the original message; callers cannot supply it. Accepted replies retry until
 Telegram confirms delivery; a transport timeout after a successful send can
-result in a duplicate. Keep the group bot app and its isolated collaborator
+result in a duplicate. A retry after an unconfirmed Devin request can also
+resubmit the same relay ID. Keep the group bot app and its isolated collaborator
 unchanged.
 
 ## Pause, roll back, or rotate

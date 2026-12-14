@@ -432,16 +432,18 @@ class Store:
     def reserve_relay(self, scope, update_id, message, now, limit):
         day = datetime.fromtimestamp(now, ZoneInfo("Europe/Vienna")).date().isoformat()
         with self.db:
+            existing = self.db.execute("SELECT id FROM private_relays WHERE scope=? AND update_id=?",
+                                       (scope, update_id)).fetchone()
+            if existing:
+                return existing[0]
             self.db.execute("DELETE FROM private_relays WHERE expires<=? AND day<? AND reply IS NULL", (now, day))
-            if self.db.execute("SELECT 1 FROM private_relays WHERE scope=? AND update_id=?", (scope, update_id)).fetchone():
-                return None, False
             used = self.db.execute("SELECT COUNT(*) FROM private_relays WHERE scope=? AND day=?", (scope, day)).fetchone()[0]
             if used >= limit:
-                return None, True
+                return None
             relay_id = secrets.token_hex(12)
             self.db.execute("INSERT INTO private_relays(id,scope,update_id,message,day,expires) VALUES (?,?,?,?,?,?)",
                             (relay_id, scope, update_id, message, day, now + ACTION_TTL))
-        return relay_id, False
+        return relay_id
 
     def enqueue_relay_reply(self, scope, relay_id, text, now):
         with self.db:
@@ -528,24 +530,18 @@ class Inbox:
             return 400
         return self.store.enqueue_relay_reply(self.relay_scope, relay_id, text, int(self.clock()))
 
-    def forward_relay(self, update_id, event):
-        if not self.relay or event["scope"] != self.relay_scope:
+    def forward_relay(self, update_id, event, sent):
+        if sent is not None or not self.relay or event["scope"] != self.relay_scope:
             return
-        relay_id, capped = self.store.reserve_relay(self.relay_scope, update_id, event["message"],
-                                                   int(self.clock()), self.relay.daily_limit)
+        relay_id = self.store.reserve_relay(self.relay_scope, update_id, event["message"],
+                                            int(self.clock()), self.relay.daily_limit)
         if relay_id:
-            try:
-                self.relay.forward(relay_id, event["relay_text"])
-                return
-            except RemoteError as error:
-                LOG.warning("Private Telegram relay not confirmed (status %s)", error.status or "transport")
-            text = "Could not confirm delivery to your Chief of Staff. Try again later if needed."
-        elif capped:
-            text = "Daily agent limit reached. /inbox and /tasks still work."
-        else:
+            self.relay.forward(relay_id, event["relay_text"])
+            self.store.save_message(update_id, event["message"])
             return
         try:
-            self.telegram.call("sendMessage", chat_id=self.chat, text=text)
+            self.telegram.call("sendMessage", chat_id=self.chat,
+                               text="Daily agent limit reached. /inbox and /tasks still work.")
         except RemoteError:
             LOG.warning("Could not show private Telegram relay status")
 
@@ -832,7 +828,7 @@ class Inbox:
             self.hold_reply(update_id, event)
             return
         if "relay_text" in event:
-            self.forward_relay(update_id, event)
+            self.forward_relay(update_id, event, message)
             return
         if "callback" not in event:
             tasks_command = event.get("command") == "tasks"
@@ -870,6 +866,10 @@ class Inbox:
                 self.edit(card_message, f"Recorded: {shorten(action['choice'], 300)} · #{action['number']} is ready.", [])
 
     def failure_notice(self, event, update_id, error):
+        if "relay_text" in event:
+            self.telegram.call("sendMessage", chat_id=self.chat,
+                               text="Could not confirm delivery to your Chief of Staff. Try again later if needed.")
+            return
         status = "ready" if event.get("command") == "tasks" else None
         message = event.get("message")
         if "hold_prompt" in event:
@@ -903,7 +903,10 @@ class Inbox:
         try:
             self.process(update_id, event, message)
         except RemoteError as error:
-            LOG.warning("Telegram inbox API operation failed (attempt %d)", attempts + 1)
+            if "relay_text" in event:
+                LOG.warning("Private Telegram relay not confirmed (status %s)", error.status or "transport")
+            else:
+                LOG.warning("Telegram inbox API operation failed (attempt %d)", attempts + 1)
             if attempts < 4:
                 self.store.retry(update_id, attempts, now, error.retry_after or (60 if error.rate_limited else 0))
                 return True
