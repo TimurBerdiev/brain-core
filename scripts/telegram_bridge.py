@@ -434,11 +434,17 @@ class Store:
     def reserve_relay(self, scope, update_id, message, now, limit):
         day = datetime.fromtimestamp(now, ZoneInfo("Europe/Vienna")).date().isoformat()
         with self.db:
-            existing = self.db.execute("SELECT id FROM private_relays WHERE scope=? AND update_id=?",
+            existing = self.db.execute("SELECT id,expires FROM private_relays WHERE scope=? AND update_id=?",
                                        (scope, update_id)).fetchone()
             if existing:
-                return existing[0]
-            self.db.execute("DELETE FROM private_relays WHERE expires<=? AND day<? AND reply IS NULL", (now, day))
+                relay_id, expires = existing
+                if expires <= now:
+                    self.db.execute("UPDATE private_relays SET expires=? WHERE id=?",
+                                    (now + ACTION_TTL, relay_id))
+                return relay_id
+            self.db.execute("DELETE FROM private_relays WHERE expires<=? AND day<? AND reply IS NULL "
+                            "AND NOT EXISTS (SELECT 1 FROM updates WHERE id=private_relays.update_id "
+                            "AND payload IS NOT NULL)", (now, day))
             used = self.db.execute("SELECT COUNT(*) FROM private_relays WHERE scope=? AND day=?", (scope, day)).fetchone()[0]
             if used >= limit:
                 return None

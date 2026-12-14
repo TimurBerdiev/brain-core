@@ -313,6 +313,22 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(sent_ids, [relay_id, relay_id])
         self.assertFalse(self.inbox.run_next())
 
+    def test_private_relay_expired_reservation_accepts_reply_after_retry(self):
+        self.enable_relay()
+        self.relay_request.side_effect = [bridge.RemoteError(503), {}]
+        self.deliver(self.private_text("Send after a long outage", message=64))
+        relay_id = json.loads(self.relay_request.call_args.args[2]["message"].splitlines()[1])["relay_id"]
+        self.now += bridge.ACTION_TTL
+        reply = {"relay_id": relay_id, "text": "Answer"}
+        self.assertEqual(self.inbox.receive_relay_reply(reply), 404)
+        self.restart()
+        self.assertTrue(self.inbox.run_next())
+        data = json.loads(self.relay_request.call_args.args[2]["message"].splitlines()[1])
+        self.assertEqual(data["relay_id"], relay_id)
+        self.assertEqual(self.inbox.receive_relay_reply(reply), 202)
+        self.assertTrue(self.inbox.run_next())
+        self.assertEqual(self.tg.display["text"], "Answer")
+
     def test_private_reply_is_bound_deduplicated_and_retried_after_restart(self):
         self.enable_relay()
         self.deliver(self.private_text("First", message=61))
