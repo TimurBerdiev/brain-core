@@ -20,7 +20,7 @@ The collaborator can write daily summaries under `activity/YYYY-MM-DD.md`.
 - `/list [ideas|tasks|decisions]`: list up to eight open items from this chat.
 
 Address commands explicitly (for example `/task@YourGroupBot`) if the group has
-multiple bots. Ordinary conversation is ignored. If Chief of Staff is not
+multiple bots. Ordinary conversation is ignored. If the collaborator is not
 connected, mentions delivered by Telegram and replies to the bot get a short
 fallback. Telegram privacy mode limits which messages are delivered; a reply to
 the bot is the reliable way to reach it without disabling privacy mode.

@@ -58,7 +58,7 @@ class GroupTests(unittest.TestCase):
         self.assertIn("only in", self.telegram.call.call_args.kwargs["text"])
         self.request.assert_not_called()
         self.deliver(self.update("@GroupBrainBot Hi"))
-        self.assertEqual(self.telegram.call.call_args.kwargs["text"], "Chief of Staff not connected yet.")
+        self.assertEqual(self.telegram.call.call_args.kwargs["text"], "Collaborator not connected yet.")
 
     def test_reply_capture_uses_original_attribution_and_replays_are_ignored(self):
         self.request.return_value = {"number": 12}
@@ -210,7 +210,7 @@ class GroupTests(unittest.TestCase):
         self.enable_relay()
         self.assertTrue(self.bridge.run_next())
         self.relay_request.assert_not_called()
-        self.assertEqual(self.telegram.call.call_args.kwargs["text"], "Chief of Staff not connected yet.")
+        self.assertEqual(self.telegram.call.call_args.kwargs["text"], "Collaborator not connected yet.")
 
 
 class HTTPTests(unittest.TestCase):

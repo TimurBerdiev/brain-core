@@ -347,7 +347,7 @@ class Group:
             return
         if event.get("mention"):
             if not self.relay or "sender" not in event:
-                self.send(event, text="Chief of Staff not connected yet.")
+                self.send(event, text="Collaborator not connected yet.")
                 return
             relay_id, warn = self.state.reserve_relay(event, self.clock(), self.relay.daily, self.relay.user_daily)
             if relay_id:
