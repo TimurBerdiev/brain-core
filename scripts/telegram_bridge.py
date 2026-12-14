@@ -537,11 +537,21 @@ class Inbox:
     def task_changed(self, message, issue, status):
         self.render_task(message, issue, status, "Task changed on GitHub. Review it before trying again.")
 
+    def abort_priority_change(self, message, issue, action, step):
+        if step.get("added") and self.github.manageable(issue):
+            value = action["value"]
+            priorities = task.labels(issue) & set(TASK_PRIORITIES)
+            if value in priorities and priorities - {value}:
+                number = action["number"]
+                self.github.api(f"/{number}/labels/{value}", "DELETE")
+                issue = self.github.issue(number)
+        self.task_changed(message, issue, action["status"])
+
     def change_task_priority(self, update_id, event, message, action, issue):
         status, number, value = action["status"], action["number"], action["value"]
         step = event.get("priority_step", {"before": action["version"]})
         if task_version(issue, include_timestamp=False) != step.get("after") and task_version(issue) != step["before"]:
-            self.task_changed(message, issue, status)
+            self.abort_priority_change(message, issue, action, step)
             return
         while self.github.manageable(issue):
             labels = task.labels(issue)
@@ -557,12 +567,14 @@ class Inbox:
                 path, method, payload = f"/{number}/labels/{old}", "DELETE", None
                 expected = labels - {old}
             after = task_version(issue, {"labels": expected}, include_timestamp=False)
-            event["priority_step"] = {"before": task_version(issue), "after": after}
+            step = {"before": task_version(issue), "after": after,
+                    "added": step.get("added", False) or method == "POST"}
+            event["priority_step"] = step
             self.store.save_event(update_id, event)
             self.github.api(path, method, payload)
             issue = self.github.issue(number)
             if not self.github.manageable(issue) or task_version(issue, include_timestamp=False) != after:
-                self.task_changed(message, issue, status)
+                self.abort_priority_change(message, issue, action, step)
                 return
 
     def manage_task(self, update_id, event, message, action, prompt_message=None, reason=None):

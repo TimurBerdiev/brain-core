@@ -526,11 +526,21 @@ class TaskTests(unittest.TestCase):
     def test_priority_stops_on_concurrent_change_without_removing_new_label(self):
         self.open_task()
         issue = self.gh.issues[25]
-        self.gh.after_label = lambda method: issue["labels"].append({"name": "p2"})
+        self.gh.after_label = lambda method: issue["labels"].append({"name": "p2"}) if method == "POST" else None
         self.tap("P3")
-        self.assertEqual(task.labels(issue), {"ready", "p1", "p2", "p3", "ws:test"})
+        self.assertEqual(task.labels(issue), {"ready", "p1", "p2", "ws:test"})
         self.assertIn("Task changed on GitHub", self.tg.display["text"])
-        self.assertNotIn("DELETE", {method for method, *_ in self.gh.requests})
+        self.assertEqual([path[-1] for method, path, _ in self.gh.requests if method == "DELETE"], ["p3"])
+
+    def test_priority_rolls_back_added_label_if_description_changed(self):
+        self.open_task()
+        issue = self.gh.issues[25]
+        edited_body = "Updated description from GitHub."
+        self.gh.after_label = lambda method: issue.update(body=edited_body) if method == "POST" else None
+        self.tap("P3")
+        self.assertEqual(task.labels(issue), {"ready", "p1", "ws:test"})
+        self.assertEqual(issue["body"], edited_body)
+        self.assertIn("Task changed on GitHub", self.tg.display["text"])
 
     def test_priority_resumes_after_applied_label_add_with_lost_response(self):
         self.open_task()
