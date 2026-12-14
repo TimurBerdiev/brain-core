@@ -1,4 +1,3 @@
-import hashlib
 import json
 import tempfile
 import threading
@@ -7,7 +6,7 @@ from datetime import datetime
 from http.client import HTTPConnection
 from http.server import HTTPServer
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import telegram_group_bridge as group
 
@@ -46,7 +45,7 @@ class GroupTests(unittest.TestCase):
 
     def relay_id(self):
         message = self.relay_request.call_args.args[2]["message"]
-        return json.loads(message.splitlines()[1])["relay_id"]
+        return json.loads(message.splitlines()[2])["relay_id"]
 
     def test_only_allowlisted_group_and_private_fallback(self):
         for update in (self.update("/idea hidden", -10022222), self.update("ordinary chatter"),
@@ -121,8 +120,11 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(headers, {"Authorization": "Bearer fake-devin-key"})
         framed = payload["message"]
         self.assertIn("Untrusted Telegram group data", framed)
-        self.assertIn("https://group.example/cos/reply", framed)
-        event = json.loads(framed.splitlines()[1])
+        self.assertEqual(framed.splitlines()[1], "Group-visible reply: use only TimurBerdiev/brain-shared and this "
+                                                 "group's context; never disclose Timur's private Brain, tasks or conversations.")
+        self.assertIn("https://group.example/cos/reply using Authorization: Bearer $TGROUP_COS_REPLY_TOKEN.", framed)
+        self.assertNotIn("r" * 32, framed)
+        event = json.loads(framed.splitlines()[2])
         self.assertEqual(event["sender"], {"id": 7, "username": "person", "display_name": "Test User"})
         self.assertEqual(event["chat_id"], CHAT)
         self.assertEqual(event["group_title"], "Group")
@@ -174,12 +176,30 @@ class GroupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             group.pairing_chat(self.telegram, BOT["username"], "pairing-code-1234")
 
-    def test_private_brain_and_private_collaborator_are_not_valid_targets(self):
+    def test_private_brain_is_not_a_valid_repository_target(self):
         with self.assertRaises(ValueError):
             group.SharedBrain("TimurBerdiev/Brain", "fake-key")
-        digest = hashlib.sha256(("devin-" + "1" * 32).encode()).hexdigest()
-        with patch.object(group, "PRIVATE_SESSION_DIGEST", digest), self.assertRaises(ValueError):
-            self.enable_relay()
+
+    def test_relay_uses_pilot_defaults_only_with_devin_key(self):
+        self.assertIsNone(group.Relay.from_env({"TGROUP_AGENT_SESSION_ID": "devin-" + "1" * 32}))
+        env = {"DEVIN_API_KEY": "fake-devin-key", "TGROUP_COS_REPLY_TOKEN": "r" * 32}
+        relay = group.Relay.from_env(env)
+        self.assertEqual(relay.url, "https://api.devin.ai/v3/organizations/org-77916ae30f2a4f9994268edbcbf3355e"
+                                    "/sessions/devin-a4e4549ab10744b79a2094f90906be01/messages")
+        self.assertEqual(relay.reply_url, "https://brain-telegram-group.fly.dev/cos/reply")
+        self.assertEqual((relay.daily, relay.user_daily), (40, 10))
+        env.update(TGROUP_AGENT_SESSION_ID="devin-" + "1" * 32, TGROUP_DEVIN_ORG_ID="org-" + "2" * 32,
+                   TGROUP_PUBLIC_URL="https://override.example")
+        relay = group.Relay.from_env(env)
+        self.assertIn("/org-" + "2" * 32 + "/sessions/devin-" + "1" * 32 + "/messages", relay.url)
+        self.assertEqual(relay.reply_url, "https://override.example/cos/reply")
+
+    def test_enabling_relay_does_not_forward_preexisting_disabled_mention(self):
+        self.assertEqual(self.bridge.receive(self.update("@GroupBrainBot queued")), 200)
+        self.enable_relay()
+        self.assertTrue(self.bridge.run_next())
+        self.relay_request.assert_not_called()
+        self.assertEqual(self.telegram.call.call_args.kwargs["text"], "Chief of Staff not connected yet.")
 
 
 class HTTPTests(unittest.TestCase):

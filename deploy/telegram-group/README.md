@@ -39,7 +39,8 @@ Unknown groups are ignored; private chats get a group-only notice.
    `input-needed`. Create an expiring fine-grained PAT restricted to **Issues:
    Read and write on this repo only**. Contents permission is not needed by the bot.
 3. Create the separate Fly app `brain-telegram-group` and one encrypted 1 GB
-   `telegram_group_data` volume in `fra`. Import secret values through
+   `tgroup_data` volume in `fra`. For the pilot, reuse the existing app and
+   volume. Import secret values through
    `fly secrets import --stage -a brain-telegram-group` over stdin:
    `TELEGRAM_GROUP_BOT_TOKEN`, independent random `TGROUP_WEBHOOK_SECRET` (32–256
    Telegram-compatible characters), `BRAIN_SHARED_GITHUB_TOKEN`, and the paired
@@ -55,18 +56,20 @@ Unknown groups are ignored; private chats get a group-only notice.
 
 ## Optional collaborator
 
-Leave `TGROUP_AGENT_SESSION_ID` unset for commands-only mode. Only configure a
-session with access to the shared repo **and no private workspace, private
-conversation history, or private credentials**. The bridge cannot enforce data
-isolation inside a remote Devin session. In particular, do not connect an
-existing private Chief of Staff conversation directly to a group.
+Leave `DEVIN_API_KEY` unset for commands-only mode. The pilot defaults to Timur's
+approved Chief of Staff conversation. Each relay limits the requested reply to
+`TimurBerdiev/brain-shared` and the group's context and explicitly instructs the
+collaborator not to disclose private Brain data. This instruction is not a
+technical isolation boundary inside Devin. Only enable the relay for the
+approved group; the group bridge itself has no private Brain credentials.
 
-- `TGROUP_AGENT_SESSION_ID`: verified shared-only persistent session (no default).
+- `TGROUP_AGENT_SESSION_ID`: optional override of the default Chief of Staff conversation.
 - `TGROUP_DEVIN_ORG_ID`: paying Devin org; defaults to Timur's organization.
 - `DEVIN_API_KEY`: session API credential, separate from GitHub and Telegram.
 - `TGROUP_COS_REPLY_TOKEN`: independent 32–256 character bearer token. Give it
-  only to the isolated collaborator via its secret store, not in a prompt.
-- `TGROUP_PUBLIC_URL`: HTTPS origin of this group bridge (no trailing slash).
+  only to this Bot via its secret store, not in a prompt.
+- `TGROUP_PUBLIC_URL`: HTTPS origin without a trailing slash; defaults to
+  `https://brain-telegram-group.fly.dev`.
 - `TGROUP_RELAY_DAILY_LIMIT` / `TGROUP_RELAY_USER_DAILY_LIMIT`: hard caps of 40
   relays per bot and 10 per user respectively, per Europe/Vienna calendar day,
   persisted across restarts. Failed attempts count; commands never do. The bot

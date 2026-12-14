@@ -28,7 +28,7 @@ kill_timeout = 30
     grace_period = "10s"
 
 [[mounts]]
-  source = "telegram_group_data"
+  source = "tgroup_data"
   destination = "/data"
 
 [[vm]]
