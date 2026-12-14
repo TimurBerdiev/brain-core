@@ -56,18 +56,21 @@ Unknown groups are ignored; private chats get a group-only notice.
 
 ## Optional collaborator
 
-Leave `DEVIN_API_KEY` unset for commands-only mode. The pilot defaults to Timur's
-approved Chief of Staff conversation. Each relay limits the requested reply to
-`TimurBerdiev/brain-shared` and the group's context and explicitly instructs the
-collaborator not to disclose private Brain data. This instruction is not a
-technical isolation boundary inside Devin. Only enable the relay for the
-approved group; the group bridge itself has no private Brain credentials.
+The relay stays off unless both `DEVIN_API_KEY` and `TGROUP_AGENT_SESSION_ID` are
+set. Create a fresh, dedicated Devin session with no inherited private
+conversation, shared memory, checkouts, connectors or credentials. Limit its
+GitHub access to `TimurBerdiev/brain-shared` and install the
+[collaborator instructions](../../scripts/telegram_group_collaborator_prompt.md).
+Give the session its own `BRAIN_SHARED_GITHUB_TOKEN` scoped to Issues and
+Contents read/write on that repo only; the bridge's token still requires Issues
+access only. Provisioning isolation is required: the relay prompt cannot enforce
+the remote session's access independently.
 
-- `TGROUP_AGENT_SESSION_ID`: optional override of the default Chief of Staff conversation.
+- `TGROUP_AGENT_SESSION_ID`: explicit ID of the dedicated collaborator session; no default.
 - `TGROUP_DEVIN_ORG_ID`: paying Devin org; defaults to Timur's organization.
 - `DEVIN_API_KEY`: session API credential, separate from GitHub and Telegram.
 - `TGROUP_COS_REPLY_TOKEN`: independent 32–256 character bearer token. Give it
-  only to this Bot via its secret store, not in a prompt.
+  to the bridge and the dedicated collaborator via their secret stores, not in a prompt.
 - `TGROUP_PUBLIC_URL`: HTTPS origin without a trailing slash; defaults to
   `https://brain-telegram-group.fly.dev`.
 - `TGROUP_RELAY_DAILY_LIMIT` / `TGROUP_RELAY_USER_DAILY_LIMIT`: hard caps of 40

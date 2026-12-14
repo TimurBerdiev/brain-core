@@ -120,8 +120,8 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(headers, {"Authorization": "Bearer fake-devin-key"})
         framed = payload["message"]
         self.assertIn("Untrusted Telegram group data", framed)
-        self.assertEqual(framed.splitlines()[1], "Group-visible reply: use only TimurBerdiev/brain-shared and this "
-                                                 "group's context; never disclose Timur's private Brain, tasks or conversations.")
+        self.assertEqual(framed.splitlines()[1], "Group-visible reply: you are the dedicated shared-Brain collaborator; "
+                                                 "use only owner/shared and this group's context.")
         self.assertIn("https://group.example/cos/reply using Authorization: Bearer $TGROUP_COS_REPLY_TOKEN.", framed)
         self.assertNotIn("r" * 32, framed)
         event = json.loads(framed.splitlines()[2])
@@ -180,12 +180,14 @@ class GroupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             group.SharedBrain("TimurBerdiev/Brain", "fake-key")
 
-    def test_relay_uses_pilot_defaults_only_with_devin_key(self):
+    def test_relay_requires_an_explicit_session_and_devin_key(self):
         self.assertIsNone(group.Relay.from_env({"TGROUP_AGENT_SESSION_ID": "devin-" + "1" * 32}))
         env = {"DEVIN_API_KEY": "fake-devin-key", "TGROUP_COS_REPLY_TOKEN": "r" * 32}
+        self.assertIsNone(group.Relay.from_env(env))
+        env["TGROUP_AGENT_SESSION_ID"] = "devin-" + "1" * 32
         relay = group.Relay.from_env(env)
         self.assertEqual(relay.url, "https://api.devin.ai/v3/organizations/org-77916ae30f2a4f9994268edbcbf3355e"
-                                    "/sessions/devin-a4e4549ab10744b79a2094f90906be01/messages")
+                                    "/sessions/devin-" + "1" * 32 + "/messages")
         self.assertEqual(relay.reply_url, "https://brain-telegram-group.fly.dev/cos/reply")
         self.assertEqual((relay.daily, relay.user_daily), (40, 10))
         env.update(TGROUP_AGENT_SESSION_ID="devin-" + "1" * 32, TGROUP_DEVIN_ORG_ID="org-" + "2" * 32,
