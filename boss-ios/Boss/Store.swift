@@ -259,10 +259,7 @@ final class AppModel: ObservableObject {
             var failures: [String] = []
             if !isDemo {
                 do {
-                    let ws = try await home.file("workspace.yaml")
-                    owner = ownerOf(ws.text)
-                } catch let e as GitHubError where e.code == 404 {
-                    if owner.isEmpty { owner = (try? await home.viewer()) ?? "" }
+                    owner = try await home.workspaceOwner(cached: owner)
                 } catch {
                     failures.append("workspace.yaml: \(describe(error))")
                 }

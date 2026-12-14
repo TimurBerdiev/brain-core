@@ -127,7 +127,18 @@ struct GitHubRepo: TaskSource {
         }.max() ?? ""
     }
 
-    func viewer() async throws -> String {
+    func workspaceOwner(cached: String) async throws -> String {
+        do {
+            let owner = ownerOf(try await file("workspace.yaml").text)
+            if !owner.isEmpty { return owner }
+        } catch let error as GitHubError where error.code == 404 {
+            if !cached.isEmpty { return cached }
+        }
+        if let login = try? await viewer(), !login.isEmpty { return login }
+        return cached
+    }
+
+    private func viewer() async throws -> String {
         let data = try await call("GET", "https://api.github.com/user")
         let user = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         return user?["login"] as? String ?? ""

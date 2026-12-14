@@ -62,6 +62,24 @@ final class InboxTests: XCTestCase {
         XCTAssertNil(DailyReminderTime(hour: 9, minute: 60))
     }
 
+    func testWorkspaceWithoutGitHubLoginUsesSignedInAssignee() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WorkspaceOwnerFixture.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let home = GitHubRepo(token: "fixture-token", repo: "team/home", session: session)
+        let owner = try await home.workspaceOwner(cached: "")
+        var assignedIssue = issue
+        assignedIssue.requiresAssignee = true
+        assignedIssue.assignees = ["Signed-In"]
+        XCTAssertEqual(owner, "signed-in")
+        XCTAssertTrue(assignedIssue.belongsTo(owner))
+
+        let configured = GitHubRepo(token: "fixture-token", repo: "team/configured", session: session)
+        let explicitOwner = try await configured.workspaceOwner(cached: "signed-in")
+        XCTAssertEqual(explicitOwner, "explicit-owner")
+    }
+
     @MainActor
     func testSavingUnchangedCredentialsKeepsWorkspaceAndReminders() throws {
         let suite = "boss-save-\(UUID().uuidString)"
@@ -103,4 +121,34 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(model.me.isEmpty)
         for key in ["issues", "taskRepos", "me"] { XCTAssertNil(defaults.object(forKey: key)) }
     }
+}
+
+private final class WorkspaceOwnerFixture: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let body: [String: String]
+        let status: Int
+        switch url.path {
+        case "/repos/team/home/contents/workspace.yaml":
+            body = ["content": Data("owner: Example\n".utf8).base64EncodedString()]
+            status = 200
+        case "/repos/team/configured/contents/workspace.yaml":
+            body = ["content": Data("github: explicit-owner\n".utf8).base64EncodedString()]
+            status = 200
+        case "/user":
+            body = ["login": "signed-in"]
+            status = 200
+        default:
+            body = [:]
+            status = 404
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONEncoder().encode(body))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
