@@ -145,7 +145,8 @@ class DecisionTests(unittest.TestCase):
 
 class TransportTests(unittest.TestCase):
     def test_private_relay_has_no_default_session_or_credentials(self):
-        env = {"DEVIN_API_KEY": "fake-devin", "TELEGRAM_COS_REPLY_TOKEN": "r" * 32}
+        env = {"DEVIN_API_KEY": "fake-devin", "TELEGRAM_COS_REPLY_TOKEN": "r" * 32,
+               "TELEGRAM_PUBLIC_URL": "https://private.example"}
         self.assertIsNone(bridge.PrivateRelay.from_env(env))
         with self.assertRaises(ValueError):
             bridge.PrivateRelay.from_env({**env, "TELEGRAM_AGENT_SESSION_ID": "1" * 32})
@@ -153,6 +154,14 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(bridge.PrivateRelay.from_env(env).daily_limit, 40)
         del env["TELEGRAM_COS_REPLY_TOKEN"]
         self.assertIsNone(bridge.PrivateRelay.from_env(env))
+
+    def test_private_relay_stays_off_without_an_explicit_reply_origin(self):
+        env = {"DEVIN_API_KEY": "unlogged-key", "TELEGRAM_COS_REPLY_TOKEN": "r" * 32,
+               "TELEGRAM_AGENT_SESSION_ID": "devin-" + "1" * 32}
+        with self.assertLogs(bridge.LOG, "WARNING") as logs:
+            self.assertIsNone(bridge.PrivateRelay.from_env(env))
+        self.assertEqual(logs.records[0].getMessage(),
+                         "Private Telegram relay disabled: TELEGRAM_PUBLIC_URL is not configured")
 
     def test_truncated_response_is_retryable_transport_error(self):
         with patch.object(bridge, "build_opener") as build:

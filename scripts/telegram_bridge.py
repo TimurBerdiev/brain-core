@@ -232,9 +232,12 @@ class PrivateRelay:
                                      ("DEVIN_API_KEY", "TELEGRAM_AGENT_SESSION_ID", "TELEGRAM_COS_REPLY_TOKEN"))
         if not (key and session and reply_token):
             return None
+        origin = env.get("TELEGRAM_PUBLIC_URL")
+        if not origin:
+            LOG.warning("Private Telegram relay disabled: TELEGRAM_PUBLIC_URL is not configured")
+            return None
         return cls(session, env.get("TELEGRAM_DEVIN_ORG_ID", "org-77916ae30f2a4f9994268edbcbf3355e"),
-                   key, reply_token, env.get("TELEGRAM_PUBLIC_URL", "https://brain-telegram-timur.fly.dev"),
-                   int(env.get("TELEGRAM_RELAY_DAILY_LIMIT", "40")))
+                   key, reply_token, origin, int(env.get("TELEGRAM_RELAY_DAILY_LIMIT", "40")))
 
     def forward(self, relay_id, text):
         data = json.dumps({"relay_id": relay_id, "text": text})

@@ -74,15 +74,17 @@ Check `fly status --app "$APP"` for one healthy Machine. Send `/inbox` in the pa
 
 ## Optional private Chief of Staff relay
 
-The relay is off unless all three are set on **this private Fly app**:
+The relay is off unless its credentials and explicit reply origin are set on
+**this private Fly app**:
 
 - `DEVIN_API_KEY`: Devin credential authorized to send messages to the private Chief of Staff session.
 - `TELEGRAM_AGENT_SESSION_ID`: explicit `devin-…` Chief of Staff session ID; there is no default. Do not use the group collaborator's ID or credentials.
 - `TELEGRAM_COS_REPLY_TOKEN`: independent random 32–256 character bearer token; provision the same value to the Chief of Staff through its secret store. Never include the value in a prompt or reuse the group reply token.
 
 Stage these via `fly secrets import --stage --app "$APP"` over stdin and redeploy.
-Set `TELEGRAM_PUBLIC_URL` in `fly.toml` to the private app's HTTPS origin if it
-differs from the pilot hostname. `TELEGRAM_DEVIN_ORG_ID` defaults to Timur's
+Set `TELEGRAM_PUBLIC_URL` in `fly.toml` to the private app's HTTPS origin.
+The pilot config sets it explicitly; the bridge has no fallback.
+`TELEGRAM_DEVIN_ORG_ID` defaults to Timur's
 organization. `TELEGRAM_RELAY_DAILY_LIMIT` defaults to 40 attempted relays per
 Europe/Vienna calendar day, persisted on the volume. Commands and hold-reason
 replies are not relayed and do not count against the cap.
