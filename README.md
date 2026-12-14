@@ -66,6 +66,19 @@ For Slack clients that cannot post buttons, use `create --mode display` to show 
 
 The Slack caller posts `live_card.message` from `create` and records its timestamp with `link-card`. For suggested priorities, the card shows the reason, an accept button and two alternatives, and instructions to reply `P1`, `P2`, or `P3`. Route `brain_priority_1` through `brain_priority_3` button actions (JSON `value` with `ref` and numeric `priority`) or those thread replies from the task owner to `set-priority`. Apply the returned `live_card` to clear the confirmation controls. A change updates the GitHub priority label and returns a `priority_changed` milestone in `thread_reply`; accepting the existing priority returns no milestone.
 
+## Telegram decision inbox
+
+Send `/inbox` to your private bot, open a pending decision, and tap an option. The bot records the answer on the GitHub issue, moves it to `ready` for your usual worker, and replaces the buttons with a receipt. Plain questions, notes and Ask go through the GitHub link in this version. Daily notifications are not enabled.
+
+1. Create a dedicated bot with [@BotFather](https://t.me/BotFather), disable group joins and leave inline mode off. Start it in your private chat. Before registering a webhook, verify your numeric user and private chat IDs from that update using Telegram's official Bot API on a trusted machine; do not use third-party ID lookup bots or log the Bot API URL. Using the inbox sends selected private issue text to Telegram's cloud; only enable it if that is acceptable.
+2. Inject these **secrets** using your host's secret manager (never commit them or paste them into shell arguments):
+   - `TELEGRAM_BOT_TOKEN`: the token issued by @BotFather.
+   - `TELEGRAM_WEBHOOK_SECRET`: an independent random secret of 32–256 ASCII letters, digits, underscores or hyphens, used as Telegram's webhook `secret_token`.
+   - `TELEGRAM_CALLBACK_SIGNING_KEY`: a different random key of at least 32 bytes; 32 random bytes encoded as hex work.
+   - `BRAIN_GITHUB_TOKEN`: an expiring fine-grained GitHub PAT limited to your Brain **home** repo (for example `TimurBerdiev/brain`), with **Issues: Read and write** and implicit Metadata read. No Contents permission is needed.
+3. Set `BRAIN_GITHUB_REPO` (owner/name), `BRAIN_GITHUB_OWNER` (workspace GitHub login), `TELEGRAM_USER_ID`, `TELEGRAM_CHAT_ID`, and `TELEGRAM_STATE_DB` (absolute path in a private, persistent directory). Run one supervised instance of `python3 scripts/telegram_bridge.py` on an always-on Linux/POSIX host. It listens on loopback port 8787 (`--port` to change it). Put a TLS reverse proxy in front, forwarding only `POST /telegram` and its secret header, and keep request bodies and headers out of proxy logs.
+4. Register with `python3 scripts/telegram_bridge.py --set-webhook https://YOUR_HOST/telegram`, then try `/inbox`. SQLite stores transient delivery/replay state, not the task queue. Preserve the database across restarts; if an answer's outcome is uncertain, verify the GitHub issue before resolving manually. GitHub does not provide an atomic answer-and-status update across clients, so avoid answering the same card from multiple surfaces simultaneously. To disable the integration, stop the service and remove the webhook with Telegram's Bot API; rotate or revoke credentials as needed.
+
 ## Start a workspace
 
 **Guided:** tell your agent (Claude Code, Codex, Antigravity, ...)

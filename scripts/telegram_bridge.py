@@ -1,0 +1,563 @@
+"""Private Telegram decision inbox backed by GitHub issues."""
+
+import argparse
+import fcntl
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from http.client import IncompleteRead
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+import slack_bridge
+import task
+
+
+WEBHOOK_PATH = "/telegram"
+PAGE_SIZE = 5
+ACTION_TTL = 24 * 60 * 60
+MAX_UPDATE_BYTES = 64 * 1024
+WAITING_LABELS = {"input-needed", "in-review"}
+STATUS_LABELS = set(task.OPEN) | set(task.LEGACY)
+LOG = logging.getLogger(__name__)
+
+
+class RemoteError(Exception):
+    def __init__(self, status=None, unchanged=False):
+        super().__init__(f"API request failed ({status or 'transport'})")
+        self.status = status
+        self.unchanged = unchanged
+
+    @property
+    def rejected(self):
+        return self.status is not None and 400 <= self.status < 500
+
+
+class UnconfirmedAnswer(RemoteError):
+    pass
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def request_json(url, method, payload=None, headers=None):
+    req = Request(url, method=method, headers={"Content-Type": "application/json", **(headers or {})},
+                  data=json.dumps(payload).encode() if payload is not None else None)
+    try:
+        with build_opener(NoRedirect()).open(req, timeout=8) as response:
+            return json.load(response)
+    except HTTPError as error:
+        with error:
+            try:
+                unchanged = error.code == 400 and b"message is not modified" in error.read(4096)
+            except IncompleteRead:
+                unchanged = False
+        raise RemoteError(error.code, unchanged) from None
+    except (IncompleteRead, URLError, OSError, ValueError):
+        raise RemoteError() from None
+
+
+class GitHub:
+    def __init__(self, repo, owner, token, request=request_json):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+", repo) or repo.split("/")[1] in {".", ".."}:
+            raise ValueError("BRAIN_GITHUB_REPO must be owner/name")
+        self.repo = repo
+        self.owner = owner.lower()
+        self.headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28"}
+        self.request = request
+
+    def api(self, path, method="GET", payload=None):
+        return self.request(f"https://api.github.com/repos/{self.repo}/issues{path}", method, payload, self.headers)
+
+    def pages(self, path):
+        sep = "&" if "?" in path else "?"
+        for page in range(1, 101):
+            rows = self.api(f"{path}{sep}per_page=100&page={page}")
+            yield from rows
+            if len(rows) < 100:
+                return
+        raise RemoteError()
+
+    def owns(self, issue):
+        assignees = task.assignees(issue)
+        return not assignees or self.owner in assignees
+
+    def pending(self, issue):
+        return (issue["state"] == "open" and "pull_request" not in issue
+                and task.status(issue, {}) == "input-needed" and self.owns(issue))
+
+    def inbox(self):
+        issues = [issue for issue in self.pages("?state=open") if self.pending(issue)]
+        return sorted(issues, key=lambda issue: (priority(issue), self.waiting_since(issue), issue["number"]))
+
+    def waiting_since(self, issue):
+        events = self.pages(f"/{issue['number']}/events")
+        return max((event["created_at"] for event in events if event.get("event") == "labeled"
+                    and (event.get("label") or {}).get("name") in WAITING_LABELS and event.get("created_at")),
+                   default=issue.get("updated_at") or "")
+
+    def detail(self, number):
+        try:
+            issue = self.api(f"/{number}")
+        except RemoteError as error:
+            if error.status == 404:
+                return None, []
+            raise
+        return issue, list(self.pages(f"/{number}/comments"))
+
+    def issue_url(self, number):
+        return f"https://github.com/{self.repo}/issues/{number}"
+
+
+class Telegram:
+    def __init__(self, token, request=request_json):
+        if not re.fullmatch(r"\d+:[A-Za-z0-9_-]+", token):
+            raise ValueError("TELEGRAM_BOT_TOKEN has an invalid format")
+        self.url = f"https://api.telegram.org/bot{token}/"
+        self.request = request
+
+    def call(self, method, **payload):
+        data = self.request(self.url + method, "POST", payload)
+        if not data.get("ok"):
+            raise RemoteError()
+        return data["result"]
+
+
+def priority(issue):
+    return next((n for n in (1, 2, 3) if f"p{n}" in task.labels(issue)), 4)
+
+
+def decision(issue, comments):
+    waiting = task.field(issue, "Waiting on")
+    for comment in reversed(comments):
+        body = comment.get("body") or ""
+        kind = slack_bridge.comment_kind(body)
+        if kind == "card":
+            card = slack_bridge.parse_card(body)
+            if not card["question"] or (waiting and waiting != card["question"]):
+                break
+            card["generation"] = hashlib.sha256(f"{comment['id']}\n{body}".encode()).hexdigest()
+            card["options"] = card["options"] or ["Yes", "No"]
+            return card
+        if kind != "log":
+            break
+    return {"question": waiting or issue["title"], "recommend": "", "rest": "",
+            "options": [], "generation": None}
+
+
+def shorten(value, limit):
+    units = value.encode("utf-16-le")
+    return value if len(units) <= limit * 2 else units[:(limit - 1) * 2].decode("utf-16-le", "ignore") + "…"
+
+
+def button_text(value):
+    return shorten(" ".join(value.split()) or "Untitled", 64)
+
+
+def evidence_text(value):
+    value = re.sub(r"!?\[([^\]]*)\]\(https?://[^\s)]+\)", r"\1", value)
+    return re.sub(r"https?://\S+", "", value).strip()
+
+
+class Store:
+    def __init__(self, path):
+        self.db = sqlite3.connect(path)
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS updates (
+                id INTEGER PRIMARY KEY, payload TEXT, created INTEGER NOT NULL, due INTEGER NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0, message INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS actions (
+                nonce TEXT PRIMARY KEY, message INTEGER NOT NULL, expires INTEGER NOT NULL, payload TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS answers (
+                scope TEXT NOT NULL, number INTEGER NOT NULL, generation TEXT NOT NULL,
+                operation TEXT NOT NULL, choice_hash TEXT NOT NULL,
+                PRIMARY KEY (scope, number, generation)
+            );
+        """)
+
+    def enqueue(self, update_id, event, now):
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO updates(id,payload,created,due) VALUES (?,?,?,?)",
+                            (update_id, json.dumps(event), now, now))
+
+    def next(self, now):
+        return self.db.execute("SELECT id,payload,attempts,message FROM updates WHERE payload IS NOT NULL "
+                               "AND due <= ? ORDER BY id LIMIT 1", (now,)).fetchone()
+
+    def complete(self, update_id, now):
+        with self.db:
+            self.db.execute("UPDATE updates SET payload=NULL WHERE id=?", (update_id,))
+            self.db.execute("DELETE FROM updates WHERE payload IS NULL AND created < ?", (now - 2 * ACTION_TTL,))
+            self.db.execute("DELETE FROM actions WHERE expires <= ?", (now,))
+
+    def retry(self, update_id, attempts, now):
+        with self.db:
+            self.db.execute("UPDATE updates SET attempts=?,due=? WHERE id=?",
+                            (attempts + 1, now + min(60, 2 ** attempts), update_id))
+
+    def save_message(self, update_id, message):
+        with self.db:
+            self.db.execute("UPDATE updates SET message=? WHERE id=?", (message, update_id))
+
+    def add_action(self, nonce, message, expires, action):
+        with self.db:
+            self.db.execute("INSERT INTO actions VALUES (?,?,?,?)", (nonce, message, expires, json.dumps(action)))
+
+    def get_action(self, nonce, message, now):
+        row = self.db.execute("SELECT payload FROM actions WHERE nonce=? AND message=? AND expires>?",
+                              (nonce, message, now)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def answer(self, key):
+        return self.db.execute("SELECT operation,choice_hash FROM answers WHERE scope=? AND number=? AND generation=?",
+                               key).fetchone()
+
+    def reserve_answer(self, key, operation, choice_hash):
+        with self.db:
+            self.db.execute("INSERT INTO answers VALUES (?,?,?,?,?)", (*key, operation, choice_hash))
+
+    def forget_answer(self, key):
+        with self.db:
+            self.db.execute("DELETE FROM answers WHERE scope=? AND number=? AND generation=?", key)
+
+
+class Inbox:
+    def __init__(self, github, telegram, user, chat, signing_key, store, clock=time.time):
+        self.github, self.telegram = github, telegram
+        self.user, self.chat, self.signing_key = user, chat, signing_key
+        self.store, self.clock = store, clock
+
+    def receive(self, update):
+        if not isinstance(update, dict) or type(update.get("update_id")) is not int or not 0 <= update["update_id"] < 2**63:
+            return 400
+        callback = update.get("callback_query")
+        if callback is not None and not isinstance(callback, dict):
+            return 400
+        message = callback.get("message") if callback is not None else update.get("message")
+        if not isinstance(message, dict):
+            return 200
+        sender = (callback if callback is not None else message).get("from")
+        chat = message.get("chat")
+        if not (isinstance(sender, dict) and type(sender.get("id")) is int and sender["id"] == self.user
+                and isinstance(chat, dict) and type(chat.get("id")) is int and chat["id"] == self.chat
+                and chat.get("type") == "private"):
+            return 200
+        now = int(self.clock())
+        if callback is not None:
+            if not (type(message.get("message_id")) is int and isinstance(callback.get("id"), str)
+                    and 0 < len(callback["id"]) <= 128 and isinstance(callback.get("data"), str)
+                    and len(callback["data"].encode("utf-8", "replace")) <= 64):
+                return 400
+            event = {"callback": callback["id"], "data": callback["data"], "message": message["message_id"]}
+        elif message.get("text") == "/inbox" and type(message.get("date")) is int and now - ACTION_TTL <= message["date"] <= now + 60:
+            event = {}
+        else:
+            return 200
+        self.store.enqueue(update["update_id"], event, now)
+        return 200
+
+    def signature(self, nonce, message):
+        context = f"v1:{self.github.repo}:{self.github.owner}:{self.user}:{self.chat}:{message}:{nonce}".encode()
+        return hmac.digest(self.signing_key, context, "sha256")[:16].hex()
+
+    def action_button(self, text, message, **action):
+        nonce = secrets.token_hex(10)
+        self.store.add_action(nonce, message, int(self.clock()) + ACTION_TTL, action)
+        return {"text": button_text(text), "callback_data": f"1.{nonce}.{self.signature(nonce, message)}"}
+
+    def resolve(self, data, message):
+        match = re.fullmatch(r"1\.([0-9a-f]{20})\.([0-9a-f]{32})", data)
+        if match and hmac.compare_digest(match[2], self.signature(match[1], message)):
+            return self.store.get_action(match[1], message, int(self.clock()))
+        return None
+
+    def edit(self, message, text, rows):
+        try:
+            self.telegram.call("editMessageText", chat_id=self.chat, message_id=message, text=text,
+                               link_preview_options={"is_disabled": True}, reply_markup={"inline_keyboard": rows})
+        except RemoteError as error:
+            if not error.unchanged:
+                raise
+
+    def show_inbox(self, message, page):
+        issues = self.github.inbox()
+        page = min(page, max(0, (len(issues) - 1) // PAGE_SIZE))
+        rows = []
+        for issue in issues[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
+            prio = f"P{priority(issue)} · " if priority(issue) < 4 else ""
+            rows.append([self.action_button(f"{prio}#{issue['number']} {issue['title']}", message,
+                                            view="card", number=issue["number"])])
+        nav = []
+        if page:
+            nav.append(self.action_button("Previous", message, view="inbox", page=page - 1))
+        nav.append(self.action_button("Reload", message, view="inbox", page=page))
+        if (page + 1) * PAGE_SIZE < len(issues):
+            nav.append(self.action_button("Next", message, view="inbox", page=page + 1))
+        text = f"Brain inbox · {len(issues)} waiting · page {page + 1}" if issues else "Brain inbox · You're caught up."
+        self.edit(message, text, rows + [nav])
+
+    def back(self, message):
+        return [self.action_button("Back to inbox", message, view="inbox", page=0)]
+
+    def show_card(self, message, number):
+        issue, comments = self.github.detail(number)
+        if not issue or not self.github.pending(issue):
+            self.edit(message, "This decision is no longer waiting.", [self.back(message)])
+            return
+        card = decision(issue, comments)
+        question = shorten(card["question"], 1200)
+        text = [f"Brain · #{number}", question]
+        if card["recommend"]:
+            text.append("Recommendation: " + shorten(card["recommend"], 600))
+        if evidence := evidence_text(card["rest"]):
+            text.append(shorten(evidence, 1300))
+        options = list(dict.fromkeys(card["options"]))
+        captions = [" ".join(option.split()) for option in options]
+        rows = []
+        if (question == card["question"] and 0 < len(options) <= 30 and len(set(captions)) == len(options)
+                and all(button_text(caption) == caption for caption in captions)):
+            rows = [[self.action_button(option, message, view="answer", number=number,
+                                        generation=card["generation"], choice=option)] for option in options]
+            text.append("For a note or question, open GitHub.")
+        else:
+            text.append("Open GitHub to answer.")
+        rows.extend([[{"text": "Open in GitHub", "url": self.github.issue_url(number)}], self.back(message)])
+        self.edit(message, "\n\n".join(text), rows)
+
+    def record(self, number, generation, choice):
+        key = (f"{self.github.repo.lower()}:{self.github.owner}", number, generation)
+        choice_hash = hashlib.sha256(choice.encode()).hexdigest()
+        stored = self.store.answer(key)
+        if stored and stored[1] != choice_hash:
+            return "Another answer is already being processed. Check GitHub."
+        operation = stored[0] if stored else secrets.token_hex(16)
+        marker = f"<!-- telegram-reply: {operation} -->"
+        issue, comments = self.github.detail(number)
+        matching = [comment for comment in comments if marker in (comment.get("body") or "").splitlines()
+                    and slack_bridge.comment_kind(comment["body"]) == "answer"]
+        if not issue or issue["state"] != "open" or "pull_request" in issue or not self.github.owns(issue):
+            return "This decision is no longer waiting for you."
+        latest = next((comment for comment in reversed(comments)
+                       if slack_bridge.comment_kind(comment.get("body")) != "log"), None)
+        if matching and latest != matching[-1]:
+            return "This decision has changed. Check GitHub."
+        if matching and task.status(issue, {}) == "ready" and "ready" in task.labels(issue):
+            return None
+        if not self.github.pending(issue):
+            return "This decision is no longer waiting."
+        card = decision(issue, [comment for comment in comments if comment not in matching])
+        if card["generation"] != generation or choice not in card["options"]:
+            return "This card has changed. Reload the inbox."
+        if not matching:
+            if stored:
+                raise UnconfirmedAnswer()
+            self.store.reserve_answer(key, operation, choice_hash)
+            question = "\n".join(f"> {line}" for line in card["question"].splitlines())
+            body = f"<!-- answer -->\n{question}\n\n**{choice}**\n\n{marker}"
+            try:
+                self.github.api(f"/{number}/comments", "POST", {"body": body})
+            except RemoteError as error:
+                if error.rejected:
+                    self.store.forget_answer(key)
+                raise
+            return self.record(number, generation, choice)
+        body = re.sub(r"(?m)^(Waiting on|Check after):[^\r\n]*(?:\r?\n|$)", "", issue.get("body") or "").lstrip("\n")
+        labels = sorted((task.labels(issue) - STATUS_LABELS) | {"ready"})
+        self.github.api(f"/{number}", "PATCH", {"body": body, "labels": labels})
+        return None
+
+    def ack(self, callback, **options):
+        try:
+            self.telegram.call("answerCallbackQuery", callback_query_id=callback, **options)
+        except RemoteError:
+            LOG.info("Could not acknowledge Telegram callback")
+
+    def process(self, update_id, event, message):
+        if "callback" not in event:
+            if message == -1:
+                return
+            if message is None:
+                self.store.save_message(update_id, -1)
+                try:
+                    result = self.telegram.call("sendMessage", chat_id=self.chat, text="Loading Brain inbox…")
+                except RemoteError as error:
+                    if error.rejected:
+                        self.store.save_message(update_id, None)
+                    raise
+                message = result["message_id"]
+                self.store.save_message(update_id, message)
+            self.show_inbox(message, 0)
+            return
+        message = event["message"]
+        action = self.resolve(event["data"], message)
+        if not action:
+            self.ack(event["callback"], text="This button expired. Send /inbox to refresh.", show_alert=True)
+            return
+        self.ack(event["callback"], **({"text": "Checking GitHub…"} if action["view"] == "answer" else {}))
+        if action["view"] == "inbox":
+            self.show_inbox(message, action["page"])
+        elif action["view"] == "card":
+            self.show_card(message, action["number"])
+        else:
+            error = self.record(action["number"], action["generation"], action["choice"])
+            if error:
+                self.edit(message, error, [self.back(message)])
+            else:
+                self.edit(message, f"Recorded: {shorten(action['choice'], 300)} · #{action['number']} is ready.", [])
+
+    def run_next(self):
+        now = int(self.clock())
+        row = self.store.next(now)
+        if row is None:
+            return False
+        update_id, payload, attempts, message = row
+        event = json.loads(payload)
+        try:
+            self.process(update_id, event, message)
+        except RemoteError as error:
+            LOG.warning("Telegram inbox API operation failed (attempt %d)", attempts + 1)
+            if attempts < 4:
+                self.store.retry(update_id, attempts, now)
+                return True
+            message = event.get("message") or self.store.db.execute(
+                "SELECT message FROM updates WHERE id=?", (update_id,)).fetchone()[0]
+            if message and message > 0:
+                try:
+                    text = ("Could not verify whether GitHub recorded this answer. Check GitHub before retrying."
+                            if isinstance(error, UnconfirmedAnswer) else "Could not finish. Check GitHub or reopen the inbox.")
+                    self.edit(message, text, [self.back(message)])
+                except RemoteError:
+                    LOG.warning("Could not show Telegram fallback")
+        self.store.complete(update_id, now)
+        return True
+
+
+def handler_for(inbox, secret):
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(5)
+            super().setup()
+
+        def log_message(self, *_args):
+            return
+
+        def do_POST(self):
+            provided = self.headers.get_all("X-Telegram-Bot-Api-Secret-Token") or []
+            if self.path != WEBHOOK_PATH:
+                status = 404
+            elif len(provided) != 1 or not hmac.compare_digest(provided[0].encode(), secret):
+                status = 403
+            else:
+                sizes = self.headers.get_all("Content-Length") or []
+                if (len(sizes) != 1 or not re.fullmatch(r"[0-9]{1,8}", sizes[0])
+                        or int(sizes[0]) > MAX_UPDATE_BYTES or self.headers.get("Transfer-Encoding") is not None):
+                    status = 413
+                else:
+                    try:
+                        status = inbox.receive(json.loads(self.rfile.read(int(sizes[0]))))
+                    except (ValueError, RecursionError, TimeoutError):
+                        status = 400
+                    except sqlite3.Error:
+                        status = 503
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--set-webhook", metavar="HTTPS_URL")
+    args = parser.parse_args()
+    os.umask(0o077)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    try:
+        telegram = Telegram(os.environ["TELEGRAM_BOT_TOKEN"])
+        secret = os.environ["TELEGRAM_WEBHOOK_SECRET"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", secret):
+            raise ValueError("TELEGRAM_WEBHOOK_SECRET must be 32–256 Telegram-compatible characters")
+        if args.set_webhook:
+            url = urlsplit(args.set_webhook)
+            if (url.scheme != "https" or not url.hostname or url.username is not None or url.query or url.fragment
+                    or url.path != WEBHOOK_PATH):
+                raise ValueError("Webhook URL must be HTTPS and end in /telegram")
+            telegram.call("setWebhook", url=args.set_webhook, secret_token=secret, max_connections=1,
+                          allowed_updates=["message", "callback_query"])
+            return
+        signing_key = os.environ["TELEGRAM_CALLBACK_SIGNING_KEY"].encode()
+        if len(signing_key) < 32 or signing_key == secret.encode():
+            raise ValueError("TELEGRAM_CALLBACK_SIGNING_KEY must be independent and at least 32 bytes")
+        user = int(os.environ["TELEGRAM_USER_ID"])
+        chat = int(os.environ["TELEGRAM_CHAT_ID"])
+        if user <= 0 or chat <= 0:
+            raise ValueError("Telegram user and private chat IDs must be positive")
+        github = GitHub(os.environ["BRAIN_GITHUB_REPO"], os.environ["BRAIN_GITHUB_OWNER"], os.environ["BRAIN_GITHUB_TOKEN"])
+        path = os.environ["TELEGRAM_STATE_DB"]
+        if not os.path.isabs(path):
+            raise ValueError("TELEGRAM_STATE_DB must be an absolute persistent path")
+    except KeyError as error:
+        parser.error(f"missing environment variable {error.args[0]}")
+    except ValueError:
+        parser.error("invalid Telegram/GitHub configuration; check the setup instructions")
+    except RemoteError:
+        parser.exit(1, "Could not register Telegram webhook. Check the bot credential and HTTPS endpoint.\n")
+
+    with open(path + ".lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.exit(1, "Telegram state is already in use by another process.\n")
+        ingress = Store(path)
+        inbox = Inbox(github, telegram, user, chat, signing_key, ingress)
+        stop = threading.Event()
+        failed = threading.Event()
+
+        def work():
+            store = None
+            try:
+                store = Store(path)
+                worker = Inbox(github, telegram, user, chat, signing_key, store)
+                while not stop.is_set():
+                    if not worker.run_next():
+                        stop.wait(0.1)
+            except Exception:
+                LOG.error("Telegram inbox worker stopped unexpectedly")
+                failed.set()
+                server.shutdown()
+            finally:
+                if store is not None:
+                    store.db.close()
+
+        with HTTPServer(("127.0.0.1", args.port), handler_for(inbox, secret.encode())) as server:
+            thread = threading.Thread(target=work)
+            thread.start()
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                stop.set()
+                thread.join()
+                ingress.db.close()
+        if failed.is_set():
+            raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
