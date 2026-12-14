@@ -331,8 +331,9 @@ final class AppModel: ObservableObject {
                 defaults.set(try? JSONEncoder().encode(snapshotRefresh.issues), forKey: "issues")
                 defaults.set(try? JSONEncoder().encode(registry), forKey: "taskRepos")
                 defaults.set(owner, forKey: "me")
-                if defaults === UserDefaults.standard, let lastSync {
-                    DecisionSnapshotStore.write(snapshotRefresh.snapshot(owner: owner, updatedAt: lastSync))
+                if defaults === UserDefaults.standard, let lastSync,
+                   let snapshot = snapshotRefresh.snapshot(owner: owner, refreshedAt: lastSync, previous: DecisionSnapshotStore.read()) {
+                    DecisionSnapshotStore.write(snapshot)
                     WidgetCenter.shared.reloadAllTimelines()
                 }
                 if trackDecisions {
@@ -384,12 +385,15 @@ final class AppModel: ObservableObject {
 
 struct InboxSnapshotRefresh {
     let issues: [Issue]
+    private let isPartial: Bool
 
     init(open: [Issue], cached: [Issue], failedRepos: Set<String>) {
         issues = open + cached.filter { failedRepos.contains($0.repo.lowercased()) }
+        isPartial = !failedRepos.isEmpty
     }
 
-    func snapshot(owner: String, updatedAt: Date) -> DecisionSnapshot {
+    func snapshot(owner: String, refreshedAt: Date, previous: @autoclosure () -> DecisionSnapshot?) -> DecisionSnapshot? {
+        guard let updatedAt = isPartial ? previous()?.updatedAt : refreshedAt else { return nil }
         let decisions = issues.filter { $0.status == "input-needed" && $0.belongsTo(owner) }
         let oldest = decisions.compactMap { parseDate($0.decisionDate) }.min()
         return DecisionSnapshot(count: decisions.count, oldestWaitingSince: oldest, updatedAt: updatedAt)

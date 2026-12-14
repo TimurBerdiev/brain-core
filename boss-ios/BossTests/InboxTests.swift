@@ -30,21 +30,40 @@ final class InboxTests: XCTestCase {
         var removed = waiting
         removed.repo = "team/removed"
         let now = Date(timeIntervalSince1970: 1_770_000_000)
+        let previous = DecisionSnapshot(count: 1, oldestWaitingSince: oldest, updatedAt: now)
         let failed = InboxSnapshotRefresh(open: [], cached: [waiting, someoneElses, issue, removed],
                                           failedRepos: ["team/unavailable"])
         XCTAssertEqual(failed.issues, [waiting, someoneElses])
-        XCTAssertEqual(failed.snapshot(owner: "owner", updatedAt: now),
+        XCTAssertEqual(failed.snapshot(owner: "owner", refreshedAt: now, previous: previous),
                        DecisionSnapshot(count: 1, oldestWaitingSince: oldest, updatedAt: now))
 
         let cached = try JSONDecoder().decode([Issue].self, from: JSONEncoder().encode(failed.issues))
         let partial = InboxSnapshotRefresh(open: [issue], cached: cached, failedRepos: ["team/unavailable"])
-        XCTAssertEqual(partial.snapshot(owner: "owner", updatedAt: now),
+        XCTAssertEqual(partial.snapshot(owner: "owner", refreshedAt: now, previous: previous),
                        DecisionSnapshot(count: 2, oldestWaitingSince: oldest, updatedAt: now))
 
         let recovered = InboxSnapshotRefresh(open: [issue], cached: partial.issues, failedRepos: [])
         XCTAssertEqual(recovered.issues, [issue])
-        XCTAssertEqual(recovered.snapshot(owner: "owner", updatedAt: now),
+        XCTAssertEqual(recovered.snapshot(owner: "owner", refreshedAt: now, previous: previous),
                        DecisionSnapshot(count: 1, oldestWaitingSince: parseDate(issue.updatedAt), updatedAt: now))
+    }
+
+    func testPartialRefreshDoesNotAdvanceWidgetStaleness() throws {
+        let firstSync = Date(timeIntervalSince1970: 1_770_000_000)
+        let complete = InboxSnapshotRefresh(open: [], cached: [], failedRepos: [])
+        let partial = InboxSnapshotRefresh(open: [issue], cached: [], failedRepos: ["team/unavailable"])
+        XCTAssertNil(partial.snapshot(owner: "owner", refreshedAt: firstSync, previous: nil))
+
+        let full = try XCTUnwrap(complete.snapshot(owner: "owner", refreshedAt: firstSync, previous: nil))
+        let nextSync = full.staleAt.addingTimeInterval(60)
+        let updated = try XCTUnwrap(partial.snapshot(owner: "owner", refreshedAt: nextSync, previous: full))
+        XCTAssertEqual(updated.count, 1)
+        XCTAssertEqual(updated.updatedAt, firstSync)
+        XCTAssertEqual(updated.staleAt, full.staleAt)
+
+        let recovered = try XCTUnwrap(complete.snapshot(owner: "owner", refreshedAt: nextSync, previous: updated))
+        XCTAssertEqual(recovered.updatedAt, nextSync)
+        XCTAssertEqual(recovered.staleAt, nextSync.addingTimeInterval(3_600))
     }
 
     func testNewCardDiffAndBaseline() throws {
