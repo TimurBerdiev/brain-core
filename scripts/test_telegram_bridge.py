@@ -476,6 +476,25 @@ class TaskTests(unittest.TestCase):
         self.assertEqual({method for method, *_ in self.gh.requests}, {"GET"})
         self.assertIn("no longer available", self.tg.display["text"])
 
+    def test_hold_reply_rechecks_description_before_patching(self):
+        self.open_task()
+        self.tap("On hold")
+        prompt = self.tg.message
+        edited_body = "Updated description from GitHub."
+        original_request = self.inbox.github.request
+
+        def edit_after_read(url, method, payload, headers):
+            result = original_request(url, method, payload, headers)
+            if method == "GET" and url.endswith("/25"):
+                self.gh.issues[25]["body"] = edited_body
+            return result
+
+        self.inbox.github.request = edit_after_read
+        self.deliver(self.reply(prompt, "Check the staging build"))
+        self.assertEqual(self.gh.issues[25]["body"], edited_body)
+        self.assertEqual({method for method, *_ in self.gh.requests}, {"GET"})
+        self.assertIn("Task changed on GitHub", self.tg.display["text"])
+
     def test_task_buttons_are_bound_to_message_allowlist_expiry_and_issue_version(self):
         self.open_task()
         button = self.tg.button("Backlog")

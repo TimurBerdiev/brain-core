@@ -589,6 +589,11 @@ class Inbox:
                 self.store.save_hold_prompt(self.hold_key(prompt), prompt, int(self.clock()) + ACTION_TTL,
                                             {**action, "message": message})
             return
+        if reason is not None:
+            issue = self.github.issue(number)
+            if not self.github.manageable(issue) or task_version(issue) != action["version"]:
+                self.task_changed(message, issue, status)
+                return
         patch = self.task_patch(issue, action, reason)
         event["task_result"] = task_version(issue, patch, include_timestamp=False)
         self.store.save_event(update_id, event)
