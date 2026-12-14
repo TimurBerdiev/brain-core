@@ -1,6 +1,6 @@
 # Run the private Brain Telegram pilot on Fly.io
 
-This runs one always-on Machine in Frankfurt behind Fly's HTTPS proxy, with one persistent 1 GB SQLite volume. There is no shared database or second replica. The only application ingress is the authenticated `POST /telegram`; `GET /healthz` returns an empty liveness response. Do not publish port 8787 directly.
+This runs one always-on Machine in Frankfurt behind Fly's HTTPS proxy, with one persistent 1 GB SQLite volume. There is no shared database or second replica. Application ingress is authenticated `POST /telegram` and, when the private relay is enabled, separately authenticated `POST /cos/reply`. `GET /healthz` returns an empty liveness response. Do not publish port 8787 directly.
 
 ## 1. Create the Fly app and its volume
 
@@ -71,6 +71,35 @@ exit # discard the shell's credential variables
 ```
 
 Check `fly status --app "$APP"` for one healthy Machine. Send `/inbox` in the paired private chat and use a disposable, non-sensitive decision issue for the first tap. Verify that GitHub contains one answer and the `ready` label, and that the Telegram card is replaced by a receipt. Do not edit or answer that issue in another client during the tap: GitHub's separate comment and issue writes do not provide cross-client atomicity. If a card's waiting text differs from its heading, use its GitHub link rather than assuming the visible card is current.
+
+## Optional private Chief of Staff relay
+
+The relay is off unless its credentials and explicit reply origin are set on
+**this private Fly app**:
+
+- `DEVIN_API_KEY`: Devin credential authorized to send messages to the private Chief of Staff session.
+- `TELEGRAM_AGENT_SESSION_ID`: explicit `devin-…` Chief of Staff session ID; there is no default. Do not use the group collaborator's ID or credentials.
+- `TELEGRAM_COS_REPLY_TOKEN`: independent random 32–256 character bearer token; provision the same value to the Chief of Staff through its secret store. Never include the value in a prompt or reuse the group reply token.
+
+Stage these via `fly secrets import --stage --app "$APP"` over stdin and redeploy.
+Set `TELEGRAM_PUBLIC_URL` in `fly.toml` to the private app's HTTPS origin.
+The pilot config sets it explicitly; the bridge has no fallback.
+`TELEGRAM_DEVIN_ORG_ID` defaults to Timur's
+organization. `TELEGRAM_RELAY_DAILY_LIMIT` defaults to 40 attempted relays per
+Europe/Vienna calendar day, persisted on the volume. Commands and hold-reason
+replies are not relayed and do not count against the cap.
+
+The bridge forwards only non-command text from the paired private user and chat,
+framed as untrusted data. Messages over 1,500 characters are rejected, not
+forwarded. The Chief of Staff returns one private reply within
+24 hours via `POST /cos/reply`, with JSON `{"relay_id":"…","text":"…"}` and
+`Authorization: Bearer $TELEGRAM_COS_REPLY_TOKEN`. Reply text over 1,800
+characters gets HTTP 422 with a request to shorten it. The destination is fixed by
+the original message; callers cannot supply it. Accepted replies retry until
+Telegram confirms delivery; a transport timeout after a successful send can
+result in a duplicate. A retry after an unconfirmed Devin request can also
+resubmit the same relay ID. Keep the group bot app and its isolated collaborator
+unchanged.
 
 ## Pause, roll back, or rotate
 

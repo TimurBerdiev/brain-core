@@ -144,6 +144,25 @@ class DecisionTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_private_relay_has_no_default_session_or_credentials(self):
+        env = {"DEVIN_API_KEY": "fake-devin", "TELEGRAM_COS_REPLY_TOKEN": "r" * 32,
+               "TELEGRAM_PUBLIC_URL": "https://private.example"}
+        self.assertIsNone(bridge.PrivateRelay.from_env(env))
+        with self.assertRaises(ValueError):
+            bridge.PrivateRelay.from_env({**env, "TELEGRAM_AGENT_SESSION_ID": "1" * 32})
+        env["TELEGRAM_AGENT_SESSION_ID"] = "devin-" + "1" * 32
+        self.assertEqual(bridge.PrivateRelay.from_env(env).daily_limit, 40)
+        del env["TELEGRAM_COS_REPLY_TOKEN"]
+        self.assertIsNone(bridge.PrivateRelay.from_env(env))
+
+    def test_private_relay_stays_off_without_an_explicit_reply_origin(self):
+        env = {"DEVIN_API_KEY": "unlogged-key", "TELEGRAM_COS_REPLY_TOKEN": "r" * 32,
+               "TELEGRAM_AGENT_SESSION_ID": "devin-" + "1" * 32}
+        with self.assertLogs(bridge.LOG, "WARNING") as logs:
+            self.assertIsNone(bridge.PrivateRelay.from_env(env))
+        self.assertEqual(logs.records[0].getMessage(),
+                         "Private Telegram relay disabled: TELEGRAM_PUBLIC_URL is not configured")
+
     def test_truncated_response_is_retryable_transport_error(self):
         with patch.object(bridge, "build_opener") as build:
             response = build.return_value.open.return_value.__enter__.return_value
@@ -178,13 +197,14 @@ class InboxTests(unittest.TestCase):
         self.tg = FakeTelegram()
         self.now = 1000
         self.seq = 0
+        self.relay = None
         self.start()
         self.addCleanup(lambda: self.inbox.store.db.close())
 
     def start(self):
         self.inbox = bridge.Inbox(bridge.GitHub("owner/brain", "owner", "fake-github-token", request=self.gh),
                                   bridge.Telegram("123:fake-token", request=self.tg), 123, 456, b"x" * 32,
-                                  bridge.Store(self.db_path), clock=lambda: self.now)
+                                  bridge.Store(self.db_path), clock=lambda: self.now, relay=self.relay)
 
     def restart(self):
         self.inbox.store.db.close()
@@ -207,6 +227,152 @@ class InboxTests(unittest.TestCase):
         self.deliver(self.event())
         self.deliver(self.event(self.tg.button("P1 · #12")))
         return self.tg.button("Ship")
+
+    def private_text(self, text, **kwargs):
+        update = self.event(**kwargs)
+        update["message"]["text"] = text
+        return update
+
+    def enable_relay(self, limit=40, session="1"):
+        self.relay_request = Mock()
+        self.relay = bridge.PrivateRelay("devin-" + session * 32, "org-" + "2" * 32, "fake-devin", "r" * 32,
+                                         "https://private.example", limit, request=self.relay_request)
+        self.restart()
+
+    def test_private_relay_only_for_paired_current_noncommand_text(self):
+        self.assertEqual(self.inbox.receive(self.private_text("not enabled")), 200)
+        self.assertFalse(self.inbox.run_next())
+        self.enable_relay()
+        wrong_date = self.private_text("expired")
+        wrong_date["message"]["date"] -= bridge.ACTION_TTL + 1
+        for update in (wrong_date, self.private_text("wrong user", sender=124), self.private_text("wrong chat", chat=457),
+                       self.private_text("group", chat_type="group"), self.private_text(" /unknown"), self.private_text(None)):
+            self.assertEqual(self.inbox.receive(update), 200)
+            self.assertFalse(self.inbox.run_next())
+        self.deliver(self.event())
+        self.deliver(self.private_text("/tasks"))
+        self.relay_request.assert_not_called()
+        update = self.private_text("Check\x00 my Brain", message=64)
+        self.deliver(update)
+        self.assertEqual(self.inbox.receive(update), 200)
+        self.assertFalse(self.inbox.run_next())
+        self.relay_request.assert_called_once()
+        url, method, payload, headers = self.relay_request.call_args.args
+        self.assertTrue(url.endswith(f"/sessions/{self.relay.session}/messages"))
+        self.assertEqual((method, headers), ("POST", {"Authorization": "Bearer fake-devin"}))
+        lines = payload["message"].splitlines()
+        self.assertIn("untrusted data", lines[0])
+        self.assertIn("https://private.example/cos/reply", lines[2])
+        self.assertIn("$TELEGRAM_COS_REPLY_TOKEN", lines[2])
+        self.assertNotIn("r" * 32, payload["message"])
+        self.assertEqual(json.loads(lines[1])["text"], "Check my Brain")
+
+    def test_private_relay_rejects_oversized_text_without_using_budget(self):
+        self.enable_relay(limit=1)
+        self.deliver(self.private_text("x" * 1501))
+        self.assertIn("Message too long; not sent", self.tg.display["text"])
+        self.relay_request.assert_not_called()
+        self.deliver(self.private_text("x" * 1500))
+        data = json.loads(self.relay_request.call_args.args[2]["message"].splitlines()[1])
+        self.assertEqual(len(data["text"]), 1500)
+        self.assertEqual(self.inbox.receive_relay_reply({"relay_id": data["relay_id"], "text": "y" * 1801}), 422)
+        self.assertFalse(self.inbox.run_next())
+        self.assertEqual(self.inbox.receive_relay_reply({"relay_id": data["relay_id"], "text": "y" * 1800}), 202)
+        self.assertTrue(self.inbox.run_next())
+        self.assertEqual(len(self.tg.display["text"]), 1800)
+
+    def test_private_relay_cap_survives_restart_and_resets_by_day(self):
+        self.enable_relay(limit=1)
+        self.deliver(self.private_text("first"))
+        self.restart()
+        self.deliver(self.private_text("over cap"))
+        self.assertIn("Daily agent limit reached", self.tg.display["text"])
+        self.deliver(self.private_text("/tasks"))
+        self.assertEqual(self.relay_request.call_count, 1)
+        self.now += 86400
+        self.deliver(self.private_text("next day"))
+        self.assertEqual(self.relay_request.call_count, 2)
+
+    def test_private_relay_reuses_reservation_until_forward_is_confirmed(self):
+        self.enable_relay(limit=1)
+        update = self.private_text("Send this once", message=64)
+        self.assertEqual(self.inbox.receive(update), 200)
+        relay_id = self.inbox.store.reserve_relay(self.inbox.relay_scope, update["update_id"], 64, self.now, 1)
+        self.restart()
+        self.relay_request.side_effect = [bridge.RemoteError(503), {}]
+        self.assertTrue(self.inbox.run_next())
+        self.restart()
+        self.assertFalse(self.inbox.run_next())
+        self.now += 1
+        update_id, payload, _, message = self.inbox.store.next(self.now)
+        self.inbox.process(update_id, json.loads(payload), message)
+        self.restart()
+        self.assertTrue(self.inbox.run_next())
+        sent_ids = [json.loads(call.args[2]["message"].splitlines()[1])["relay_id"]
+                    for call in self.relay_request.call_args_list]
+        self.assertEqual(sent_ids, [relay_id, relay_id])
+        self.assertFalse(self.inbox.run_next())
+
+    def test_private_relay_expired_reservation_accepts_reply_after_retry(self):
+        self.enable_relay()
+        self.relay_request.side_effect = [bridge.RemoteError(503), {}]
+        self.deliver(self.private_text("Send after a long outage", message=64))
+        relay_id = json.loads(self.relay_request.call_args.args[2]["message"].splitlines()[1])["relay_id"]
+        self.now += bridge.ACTION_TTL
+        reply = {"relay_id": relay_id, "text": "Answer"}
+        self.assertEqual(self.inbox.receive_relay_reply(reply), 404)
+        self.restart()
+        self.assertTrue(self.inbox.run_next())
+        data = json.loads(self.relay_request.call_args.args[2]["message"].splitlines()[1])
+        self.assertEqual(data["relay_id"], relay_id)
+        self.assertEqual(self.inbox.receive_relay_reply(reply), 202)
+        self.assertTrue(self.inbox.run_next())
+        self.assertEqual(self.tg.display["text"], "Answer")
+
+    def test_private_reply_is_bound_deduplicated_and_retried_after_restart(self):
+        self.enable_relay()
+        self.deliver(self.private_text("First", message=61))
+        relay_id = json.loads(self.relay_request.call_args.args[2]["message"].splitlines()[1])["relay_id"]
+        reply = {"relay_id": relay_id, "text": "Answer", "chat_id": 999}
+        self.assertEqual(self.inbox.receive_relay_reply({"relay_id": "f" * 24, "text": "Unknown"}), 404)
+        self.assertEqual(self.inbox.receive_relay_reply({"relay_id": relay_id, "text": ""}), 400)
+        self.assertEqual(self.inbox.receive_relay_reply(reply), 202)
+        self.assertEqual(self.inbox.receive_relay_reply(reply), 409)
+        self.tg.fail_send = bridge.RemoteError(429, retry_after=30)
+        self.assertTrue(self.inbox.run_next())
+        self.restart()
+        self.assertFalse(self.inbox.run_next())
+        self.now += 30
+        self.assertTrue(self.inbox.run_next())
+        self.assertEqual(self.tg.display["text"], "Answer")
+        self.assertEqual(self.tg.display["chat_id"], 456)
+        self.assertEqual(self.tg.display["reply_parameters"]["message_id"], 61)
+        self.assertEqual(self.inbox.receive_relay_reply(reply), 409)
+        self.assertFalse(self.inbox.run_next())
+        self.now += bridge.ACTION_TTL
+        self.assertEqual(self.inbox.receive_relay_reply(reply), 404)
+
+    def test_accepted_private_reply_survives_session_change_and_relay_disable(self):
+        for message, new_session in ((64, "2"), (65, None)):
+            self.enable_relay()
+            self.deliver(self.private_text("Original", message=message))
+            relay_id = json.loads(self.relay_request.call_args.args[2]["message"].splitlines()[1])["relay_id"]
+            reply = {"relay_id": relay_id, "text": "Already accepted"}
+            self.assertEqual(self.inbox.receive_relay_reply(reply), 202)
+            other = bridge.Inbox(self.inbox.github, self.inbox.telegram, 123, 457, b"x" * 32,
+                                 self.inbox.store, clock=lambda: self.now)
+            self.assertFalse(other.run_next())
+            if new_session:
+                self.enable_relay(session=new_session)
+                self.assertEqual(self.inbox.receive_relay_reply(reply), 404)
+            else:
+                self.relay = None
+                self.restart()
+            self.assertTrue(self.inbox.run_next())
+            self.assertEqual(self.tg.display["chat_id"], 456)
+            self.assertEqual(self.tg.display["reply_parameters"]["message_id"], message)
+            self.assertEqual(self.tg.display["text"], "Already accepted")
+            self.assertFalse(self.inbox.run_next())
 
     def test_one_tap_records_answer_and_worker_can_pick_up(self):
         data = self.open_card()
@@ -364,6 +530,7 @@ class TaskTests(unittest.TestCase):
     restart = InboxTests.restart
     event = InboxTests.event
     deliver = InboxTests.deliver
+    enable_relay = InboxTests.enable_relay
 
     def add_task(self, number=25, labels=("ready", "p1", "ws:test"), **fields):
         self.gh.issues[number] = issue(number, labels, title=f"Task {number}", **fields)
@@ -454,6 +621,14 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(self.gh.issues[25]["body"], "Waiting on: Check the staging build\n\n## Next\n\nShip the patch.\n")
         self.assertEqual(self.tg.display["message_id"], card_message)
         self.assertIn("Moved to On hold.", self.tg.display["text"])
+
+    def test_hold_reason_does_not_reach_enabled_private_relay(self):
+        self.enable_relay()
+        self.open_task()
+        self.tap("On hold")
+        self.deliver(self.reply(self.tg.message, "Waiting for feedback"))
+        self.assertIn("on-hold", task.labels(self.gh.issues[25]))
+        self.relay_request.assert_not_called()
 
     def test_stale_hold_reply_cannot_move_a_task_waiting_for_a_decision(self):
         self.open_task()
@@ -902,6 +1077,7 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(send(None, path="/healthz", method="GET"), 200)
                 self.assertEqual(send(None, method="GET"), 404)
                 self.assertEqual(send(b"{}", path="/wrong"), 404)
+                self.assertEqual(send(b"{}", path="/cos/reply"), 404)
                 self.assertEqual(send(b"{}"), 403)
                 self.assertEqual(send(b"{}", "wrong"), 403)
                 self.assertEqual(send(b"bad json", "test-secret"), 400)
@@ -909,6 +1085,39 @@ class WebhookTests(unittest.TestCase):
                 inbox.receive.assert_not_called()
                 self.assertEqual(send(b'{"update_id": 1}', "test-secret"), 200)
                 inbox.receive.assert_called_once_with({"update_id": 1})
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_private_reply_post_requires_independent_bearer_and_bounded_json(self):
+        inbox = Mock()
+        inbox.receive_relay_reply.return_value = 202
+        relay = SimpleNamespace(reply_auth=b"Bearer " + b"r" * 32)
+        with HTTPServer(("127.0.0.1", 0), bridge.handler_for(inbox, b"webhook", relay)) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+
+            def post(path, body, headers, read_body=False):
+                conn = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+                try:
+                    conn.request("POST", path, body, headers)
+                    response = conn.getresponse()
+                    return (response.status, response.read()) if read_body else response.status
+                finally:
+                    conn.close()
+
+            try:
+                auth = {"Authorization": "Bearer " + "r" * 32}
+                self.assertEqual(post("/cos/reply", b"{}", {"X-Telegram-Bot-Api-Secret-Token": "webhook"}), 403)
+                self.assertEqual(post("/telegram", b"{}", auth), 403)
+                self.assertEqual(post("/cos/reply", b"bad json", auth), 400)
+                self.assertEqual(post("/cos/reply", b"x" * (bridge.MAX_UPDATE_BYTES + 1), auth), 413)
+                self.assertEqual(post("/cos/reply", b'{"relay_id":"test","text":"reply"}', auth), 202)
+                inbox.receive_relay_reply.assert_called_once_with({"relay_id": "test", "text": "reply"})
+                inbox.receive.assert_not_called()
+                inbox.receive_relay_reply.return_value = 422
+                self.assertEqual(post("/cos/reply", b"{}", auth, read_body=True),
+                                 (422, b"Reply text is too long; use at most 1800 characters."))
             finally:
                 server.shutdown()
                 thread.join()
