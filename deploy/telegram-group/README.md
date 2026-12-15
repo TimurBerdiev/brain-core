@@ -28,7 +28,9 @@ Unknown groups are ignored; private chats get a group-only notice.
 
 ## Provision the pilot
 
-1. In @BotFather, create a **new** bot, allow groups, and keep privacy mode on.
+1. In @BotFather, create a **new** bot and allow groups. Keep privacy mode on
+   for replies, or turn it off if Telegram must deliver bare mentions. The
+   bridge does not store or forward unaddressed group text in either mode.
    Do not make it a group administrator. In the intended group, send
    `/start@YourGroupBot ONE_TIME_CODE` with a fresh 16–64 character code.
    Before setting a webhook, run `python3 scripts/telegram_group_bridge.py

@@ -6,7 +6,7 @@ from datetime import datetime
 from http.client import HTTPConnection
 from http.server import HTTPServer
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import telegram_group_bridge as group
 
@@ -46,6 +46,35 @@ class GroupTests(unittest.TestCase):
     def relay_id(self):
         message = self.relay_request.call_args.args[2]["message"]
         return json.loads(message.splitlines()[2])["relay_id"]
+
+    def test_ordinary_messages_are_not_persisted_or_dispatched_with_privacy_off(self):
+        self.bridge.bot = {**BOT, "can_read_all_group_messages": True}
+        self.enable_relay()
+        for update in (self.update("unaddressed chat text"),
+                       self.update("reply to another member", reply_to_message={"from": {"id": 42}}),
+                       self.update("@AnotherBot message")):
+            self.assertEqual(self.bridge.receive(update), 200)
+        self.assertFalse(self.bridge.run_next())
+        for table in ("updates", "relays", "budget"):
+            self.assertEqual(self.state.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone(), (0,))
+        self.relay_request.assert_not_called()
+        self.request.assert_not_called()
+        self.telegram.call.assert_not_called()
+
+    def test_pairing_allows_a_group_bot_with_privacy_off(self):
+        with (patch.dict(group.os.environ, {"TELEGRAM_GROUP_BOT_TOKEN": "fake-token"}),
+              patch.object(group.os, "umask"),
+              patch("sys.argv", ["bridge", "--whoami-group", "pairing-code-1234"]),
+              patch.object(group, "Telegram") as telegram,
+              patch.object(group, "pairing_chat", return_value=CHAT) as pair,
+              patch("builtins.print") as output,
+              self.assertLogs(group.LOG, "INFO") as logs):
+            telegram.return_value.call.return_value = {**BOT, "can_join_groups": True,
+                                                       "can_read_all_group_messages": True}
+            group.main()
+        pair.assert_called_once_with(telegram.return_value, BOT["username"], "pairing-code-1234")
+        output.assert_called_once_with(f"TGROUP_CHAT_IDS={CHAT}")
+        self.assertIn("privacy mode is off", logs.output[0])
 
     def test_only_allowlisted_group_and_private_fallback(self):
         for update in (self.update("/idea hidden", -10022222), self.update("ordinary chatter"),

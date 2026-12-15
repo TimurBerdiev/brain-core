@@ -518,9 +518,10 @@ def main():
             telegram.call("deleteWebhook", drop_pending_updates=True)
             return
         bot = telegram.call("getMe")
-        if (not HANDLE.fullmatch(bot["username"]) or type(bot["id"]) is not int or not bot.get("can_join_groups")
-                or bot.get("can_read_all_group_messages") is True):
+        if not HANDLE.fullmatch(bot["username"]) or type(bot["id"]) is not int or not bot.get("can_join_groups"):
             raise ValueError("Use a dedicated group-enabled bot")
+        if bot.get("can_read_all_group_messages") is True:
+            LOG.info("Telegram group privacy mode is off; ordinary group messages are ignored")
         if args.whoami_group is not None:
             if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", args.whoami_group):
                 raise ValueError("Invalid pairing code")
