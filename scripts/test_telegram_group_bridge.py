@@ -116,6 +116,23 @@ class GroupTests(unittest.TestCase):
         self.assertTrue(self.request.call_args.args[0].endswith("/issues/12/comments"))
         self.assertIn("- Yes: 3\n- No: 1", self.request.call_args.args[2]["body"])
 
+    def test_command_replies_and_polls_route_to_the_source_topic(self):
+        for thread in (1, 5):
+            with self.subTest(thread=thread):
+                topic = {} if thread == 1 else {"message_thread_id": thread}
+                for command, method, response, telegram_result in (
+                    ("/list", "sendMessage", [], {}),
+                    ("/vote Ship? | Yes | No", "sendPoll", {"number": 12}, {"poll": {"id": f"poll-{thread}"}}),
+                ):
+                    self.request.return_value = response
+                    self.telegram.call.return_value = telegram_result
+                    update = self.update(command, message_thread_id=thread)
+                    self.deliver(update)
+                    args, kwargs = self.telegram.call.call_args
+                    self.assertEqual(args, (method,))
+                    self.assertEqual({k: v for k, v in kwargs.items() if k == "message_thread_id"}, topic)
+                    self.assertEqual(kwargs["reply_parameters"], {"message_id": update["message"]["message_id"]})
+
     def test_poll_results_retry_after_failed_comment(self):
         self.request.side_effect = [{"number": 12}, group.RemoteError(429, retry_after=90), {}]
         self.telegram.call.return_value = {"poll": {"id": "poll1"}}
@@ -167,6 +184,7 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(event["sender"], {"id": 7, "username": "person", "display_name": "Test User"})
         self.assertEqual(event["chat_id"], CHAT)
         self.assertEqual(event["group_title"], "Group")
+        self.assertEqual(event["message_thread_id"], 4)
         self.assertEqual(event["shared_repo"], "owner/shared")
         self.assertEqual(event["replied_to_text"], "Earlier reply")
         self.assertEqual(event["text"], "What changed?")
@@ -204,6 +222,18 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(kwargs["reply_parameters"], {"message_id": 11})
         self.assertEqual(kwargs["text"], "Answer")
         self.assertFalse(self.bridge.run_next())
+
+    def test_general_relay_reply_uses_reply_parameters_without_thread_argument(self):
+        self.enable_relay()
+        update = self.update("@GroupBrainBot test", message_thread_id=1)
+        self.deliver(update)
+        message = self.relay_request.call_args.args[2]["message"]
+        self.assertEqual(json.loads(message.splitlines()[2])["message_thread_id"], 1)
+        self.assertEqual(self.state.enqueue_reply(self.relay_id(), "Answer", {CHAT}, self.now), 202)
+        self.assertTrue(self.bridge.run_next())
+        kwargs = self.telegram.call.call_args.kwargs
+        self.assertNotIn("message_thread_id", kwargs)
+        self.assertEqual(kwargs["reply_parameters"], {"message_id": update["message"]["message_id"]})
 
     def test_collaborator_reply_retries_without_blocking_commands(self):
         self.enable_relay()
