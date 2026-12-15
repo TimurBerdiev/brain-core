@@ -82,13 +82,10 @@ the remote session's access independently.
   to the bridge and the dedicated collaborator via their secret stores, not in a prompt.
 - `TGROUP_PUBLIC_URL`: HTTPS origin without a trailing slash; defaults to
   `https://brain-telegram-group.fly.dev`.
-- `TGROUP_RELAY_DAILY_LIMIT` / `TGROUP_RELAY_USER_DAILY_LIMIT`: hard caps of 40
-  relays per bot and 10 per user respectively, per Europe/Vienna calendar day,
-  persisted across restarts. Failed attempts count; commands never do. The bot
-  warns once per exhausted quota each day. These are request limits, not a
-  monetary cap; apply an organization-side usage budget as well.
+- The bridge does not impose daily relay quotas; manage spending with an
+  organization-side usage budget.
 
-The relay forwards capped, untrusted message and reply text, group/sender
+The relay forwards length-limited, untrusted message and reply text, group/sender
 metadata, shared repo name and an opaque reference. The collaborator can post
 one reply to `POST /cos/reply` within 24 hours using the reply bearer token and
 JSON `{"relay_id":"…","text":"…"}`. The bridge binds the reply to the original

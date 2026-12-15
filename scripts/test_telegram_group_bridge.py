@@ -2,7 +2,7 @@ import json
 import tempfile
 import threading
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from http.client import HTTPConnection
 from http.server import HTTPServer
 from pathlib import Path
@@ -24,7 +24,7 @@ class GroupTests(unittest.TestCase):
         self.telegram = Mock()
         self.request = Mock()
         self.brain = group.SharedBrain("owner/shared", "fake-key", self.request)
-        self.now = datetime(2026, 1, 3, 23, 59, tzinfo=group.VIENNA).timestamp()
+        self.now = datetime(2026, 1, 3, tzinfo=timezone.utc).timestamp()
         self.bridge = group.Group(self.telegram, self.brain, self.state, {CHAT}, BOT, clock=lambda: self.now)
         self.seq = 0
 
@@ -38,10 +38,10 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(self.bridge.receive(update), 200)
         self.assertTrue(self.bridge.run_next())
 
-    def enable_relay(self, daily=40, user_daily=10, key="fake-devin-key"):
+    def enable_relay(self, key="fake-devin-key"):
         self.relay_request = Mock()
         self.bridge.relay = group.Relay("devin-" + "1" * 32, "org-" + "2" * 32, key, "r" * 32,
-                                       "https://group.example", daily, user_daily, self.relay_request)
+                                       "https://group.example", self.relay_request)
 
     def relay_id(self):
         message = self.relay_request.call_args.args[2]["message"]
@@ -55,7 +55,7 @@ class GroupTests(unittest.TestCase):
                        self.update("@AnotherBot message")):
             self.assertEqual(self.bridge.receive(update), 200)
         self.assertFalse(self.bridge.run_next())
-        for table in ("updates", "relays", "budget"):
+        for table in ("updates", "relays"):
             self.assertEqual(self.state.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone(), (0,))
         self.relay_request.assert_not_called()
         self.request.assert_not_called()
@@ -219,23 +219,12 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(event["text"], "What changed?")
         self.assertRegex(event["relay_id"], r"^[a-f0-9]{24}$")
 
-    def test_hard_budgets_persist_and_reset_at_vienna_midnight(self):
-        self.enable_relay(daily=2, user_daily=1)
-        self.deliver(self.update("@GroupBrainBot first"))
-        self.state.db.close()
-        self.state = group.State(self.path)
-        self.bridge.state = self.state
-        self.deliver(self.update("@GroupBrainBot over user limit"))
-        self.deliver(self.update("@GroupBrainBot over user limit again"))
-        self.assertEqual(self.telegram.call.call_count, 1)
-        self.deliver(self.update("@GroupBrainBot second user", **{"from": {"id": 8}}))
-        self.deliver(self.update("@GroupBrainBot over daily limit", **{"from": {"id": 9}}))
-        self.deliver(self.update("@GroupBrainBot over daily limit again", **{"from": {"id": 9}}))
-        self.assertEqual(self.relay_request.call_count, 2)
-        self.assertEqual(self.telegram.call.call_count, 2)
-        self.now += 61
-        self.deliver(self.update("@GroupBrainBot tomorrow"))
-        self.assertEqual(self.relay_request.call_count, 3)
+    def test_relays_continue_past_both_former_daily_caps(self):
+        self.enable_relay()
+        for i in range(41):
+            self.deliver(self.update(f"@GroupBrainBot message {i}"))
+        self.assertEqual(self.relay_request.call_count, 41)
+        self.telegram.call.assert_not_called()
 
     def test_reply_state_checks_expiry_chat_and_replay(self):
         self.enable_relay()
@@ -306,7 +295,6 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(relay.url, "https://api.devin.ai/v3/organizations/org-77916ae30f2a4f9994268edbcbf3355e"
                                     "/sessions/devin-" + "1" * 32 + "/messages")
         self.assertEqual(relay.reply_url, "https://brain-telegram-group.fly.dev/cos/reply")
-        self.assertEqual((relay.daily, relay.user_daily), (40, 10))
         env.update(TGROUP_AGENT_SESSION_ID="devin-" + "1" * 32, TGROUP_DEVIN_ORG_ID="org-" + "2" * 32,
                    TGROUP_PUBLIC_URL="https://override.example")
         relay = group.Relay.from_env(env)
