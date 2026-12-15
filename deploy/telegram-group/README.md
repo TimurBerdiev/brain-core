@@ -56,6 +56,10 @@ Unknown groups are ignored; private chats get a group-only notice.
    collaborator replies (until the relay expires for replies). A timeout after
    a remote write succeeds can result in a duplicate.
 
+   Fly stops the group bot when idle and starts it on the next incoming webhook.
+   Queued poll and collaborator reply retries wait for the machine to wake;
+   collaborator replies still expire after 24 hours.
+
 ## Optional collaborator
 
 The relay stays off unless both `DEVIN_API_KEY` and `TGROUP_AGENT_SESSION_ID` are
