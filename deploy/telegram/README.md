@@ -78,6 +78,7 @@ The relay is off unless its credentials and explicit reply origin are set on
 **this private Fly app**:
 
 - `DEVIN_API_KEY`: Devin credential authorized to send messages to the private Chief of Staff session.
+  Personal keys (`apk_user_` prefix) use Devin API v1; all other keys use the organization-scoped v3 endpoint.
 - `TELEGRAM_AGENT_SESSION_ID`: explicit `devin-…` Chief of Staff session ID; there is no default. Do not use the group collaborator's ID or credentials.
 - `TELEGRAM_COS_REPLY_TOKEN`: independent random 32–256 character bearer token; provision the same value to the Chief of Staff through its secret store. Never include the value in a prompt or reuse the group reply token.
 

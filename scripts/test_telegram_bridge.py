@@ -144,6 +144,25 @@ class DecisionTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_private_relay_posts_to_v1_only_for_personal_keys(self):
+        session, org = "devin-" + "1" * 32, "org-" + "2" * 32
+        for key, path in (
+            ("apk_user_test", f"/v1/session/{session}/message"),
+            ("fake-devin", f"/v3/organizations/{org}/sessions/{session}/messages"),
+        ):
+            with self.subTest(path=path):
+                request = Mock()
+                relay = bridge.PrivateRelay(session, org, key, "r" * 32, "https://private.example", 40,
+                                            request=request)
+                relay.forward("relay-id", "smoke test")
+                request.assert_called_once()
+                url, method, payload, headers = request.call_args.args
+                self.assertEqual((url, method, headers),
+                                 ("https://api.devin.ai" + path, "POST", {"Authorization": f"Bearer {key}"}))
+                self.assertEqual(set(payload), {"message"})
+                self.assertEqual(json.loads(payload["message"].splitlines()[1]),
+                                 {"relay_id": "relay-id", "text": "smoke test"})
+
     def test_private_relay_has_no_default_session_or_credentials(self):
         env = {"DEVIN_API_KEY": "fake-devin", "TELEGRAM_COS_REPLY_TOKEN": "r" * 32,
                "TELEGRAM_PUBLIC_URL": "https://private.example"}

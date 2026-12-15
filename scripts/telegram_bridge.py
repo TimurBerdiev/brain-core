@@ -221,7 +221,10 @@ class PrivateRelay:
                 or daily_limit < 1):
             raise ValueError("Invalid private relay configuration")
         self.session = session
-        self.url = f"https://api.devin.ai/v3/organizations/{org}/sessions/{session}/messages"
+        if key.startswith("apk_user_"):
+            self.url = f"https://api.devin.ai/v1/session/{session}/message"
+        else:
+            self.url = f"https://api.devin.ai/v3/organizations/{org}/sessions/{session}/messages"
         self.headers = {"Authorization": f"Bearer {key}"}
         self.reply_auth = f"Bearer {reply_token}".encode()
         self.reply_url = origin + RELAY_REPLY_PATH
