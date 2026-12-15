@@ -38,9 +38,9 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(self.bridge.receive(update), 200)
         self.assertTrue(self.bridge.run_next())
 
-    def enable_relay(self, daily=40, user_daily=10):
+    def enable_relay(self, daily=40, user_daily=10, key="fake-devin-key"):
         self.relay_request = Mock()
-        self.bridge.relay = group.Relay("devin-" + "1" * 32, "org-" + "2" * 32, "fake-devin-key", "r" * 32,
+        self.bridge.relay = group.Relay("devin-" + "1" * 32, "org-" + "2" * 32, key, "r" * 32,
                                        "https://group.example", daily, user_daily, self.relay_request)
 
     def relay_id(self):
@@ -133,6 +133,18 @@ class GroupTests(unittest.TestCase):
         self.assertIn("- Yes: 3\n- No: 1", self.request.call_args.args[2]["body"])
         self.assertEqual(self.bridge.receive(update), 200)
         self.assertFalse(self.bridge.run_next())
+
+    def test_personal_key_posts_relay_to_v1(self):
+        key = "apk_user_test"
+        self.enable_relay(key=key)
+        self.deliver(self.update("@GroupBrainBot smoke test"))
+        self.relay_request.assert_called_once()
+        url, method, payload, headers = self.relay_request.call_args.args
+        self.assertEqual((url, method, headers),
+                         ("https://api.devin.ai/v1/session/devin-" + "1" * 32 + "/message",
+                          "POST", {"Authorization": f"Bearer {key}"}))
+        self.assertEqual(set(payload), {"message"})
+        self.assertEqual(json.loads(payload["message"].splitlines()[2])["text"], "@GroupBrainBot smoke test")
 
     def test_relay_envelope_is_scoped_and_commands_do_not_call_agent(self):
         self.enable_relay()

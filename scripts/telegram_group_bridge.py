@@ -85,7 +85,10 @@ class Relay:
                 or not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?", public_url)
                 or daily < 1 or user_daily < 1):
             raise ValueError("Relay requires a valid session, credentials and limits")
-        self.url = f"https://api.devin.ai/v3/organizations/{org}/sessions/{session}/messages"
+        if key.startswith("apk_user_"):
+            self.url = f"https://api.devin.ai/v1/session/{session}/message"
+        else:
+            self.url = f"https://api.devin.ai/v3/organizations/{org}/sessions/{session}/messages"
         self.headers = {"Authorization": f"Bearer {key}"}
         self.reply_auth = ("Bearer " + reply_token).encode()
         self.reply_url = public_url + "/cos/reply"

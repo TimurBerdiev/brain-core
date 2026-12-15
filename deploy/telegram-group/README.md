@@ -75,6 +75,7 @@ the remote session's access independently.
 - `TGROUP_AGENT_SESSION_ID`: explicit ID of the dedicated collaborator session; no default.
 - `TGROUP_DEVIN_ORG_ID`: paying Devin org; defaults to Timur's organization.
 - `DEVIN_API_KEY`: session API credential, separate from GitHub and Telegram.
+  Personal keys (`apk_user_` prefix) use Devin API v1; all other keys use the organization-scoped v3 endpoint.
 - `TGROUP_COS_REPLY_TOKEN`: independent 32–256 character bearer token. Give it
   to the bridge and the dedicated collaborator via their secret stores, not in a prompt.
 - `TGROUP_PUBLIC_URL`: HTTPS origin without a trailing slash; defaults to
