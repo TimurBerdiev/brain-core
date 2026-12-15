@@ -6,7 +6,7 @@ from datetime import datetime
 from http.client import HTTPConnection
 from http.server import HTTPServer
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import telegram_group_bridge as group
 
@@ -46,6 +46,35 @@ class GroupTests(unittest.TestCase):
     def relay_id(self):
         message = self.relay_request.call_args.args[2]["message"]
         return json.loads(message.splitlines()[2])["relay_id"]
+
+    def test_ordinary_messages_are_not_persisted_or_dispatched_with_privacy_off(self):
+        self.bridge.bot = {**BOT, "can_read_all_group_messages": True}
+        self.enable_relay()
+        for update in (self.update("unaddressed chat text"),
+                       self.update("reply to another member", reply_to_message={"from": {"id": 42}}),
+                       self.update("@AnotherBot message")):
+            self.assertEqual(self.bridge.receive(update), 200)
+        self.assertFalse(self.bridge.run_next())
+        for table in ("updates", "relays", "budget"):
+            self.assertEqual(self.state.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone(), (0,))
+        self.relay_request.assert_not_called()
+        self.request.assert_not_called()
+        self.telegram.call.assert_not_called()
+
+    def test_pairing_allows_a_group_bot_with_privacy_off(self):
+        with (patch.dict(group.os.environ, {"TELEGRAM_GROUP_BOT_TOKEN": "fake-token"}),
+              patch.object(group.os, "umask"),
+              patch("sys.argv", ["bridge", "--whoami-group", "pairing-code-1234"]),
+              patch.object(group, "Telegram") as telegram,
+              patch.object(group, "pairing_chat", return_value=CHAT) as pair,
+              patch("builtins.print") as output,
+              self.assertLogs(group.LOG, "INFO") as logs):
+            telegram.return_value.call.return_value = {**BOT, "can_join_groups": True,
+                                                       "can_read_all_group_messages": True}
+            group.main()
+        pair.assert_called_once_with(telegram.return_value, BOT["username"], "pairing-code-1234")
+        output.assert_called_once_with(f"TGROUP_CHAT_IDS={CHAT}")
+        self.assertIn("privacy mode is off", logs.output[0])
 
     def test_only_allowlisted_group_and_private_fallback(self):
         for update in (self.update("/idea hidden", -10022222), self.update("ordinary chatter"),
@@ -116,6 +145,23 @@ class GroupTests(unittest.TestCase):
         self.assertTrue(self.request.call_args.args[0].endswith("/issues/12/comments"))
         self.assertIn("- Yes: 3\n- No: 1", self.request.call_args.args[2]["body"])
 
+    def test_command_replies_and_polls_route_to_the_source_topic(self):
+        for thread in (1, 5):
+            with self.subTest(thread=thread):
+                topic = {} if thread == 1 else {"message_thread_id": thread}
+                for command, method, response, telegram_result in (
+                    ("/list", "sendMessage", [], {}),
+                    ("/vote Ship? | Yes | No", "sendPoll", {"number": 12}, {"poll": {"id": f"poll-{thread}"}}),
+                ):
+                    self.request.return_value = response
+                    self.telegram.call.return_value = telegram_result
+                    update = self.update(command, message_thread_id=thread)
+                    self.deliver(update)
+                    args, kwargs = self.telegram.call.call_args
+                    self.assertEqual(args, (method,))
+                    self.assertEqual({k: v for k, v in kwargs.items() if k == "message_thread_id"}, topic)
+                    self.assertEqual(kwargs["reply_parameters"], {"message_id": update["message"]["message_id"]})
+
     def test_poll_results_retry_after_failed_comment(self):
         self.request.side_effect = [{"number": 12}, group.RemoteError(429, retry_after=90), {}]
         self.telegram.call.return_value = {"poll": {"id": "poll1"}}
@@ -167,6 +213,7 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(event["sender"], {"id": 7, "username": "person", "display_name": "Test User"})
         self.assertEqual(event["chat_id"], CHAT)
         self.assertEqual(event["group_title"], "Group")
+        self.assertEqual(event["message_thread_id"], 4)
         self.assertEqual(event["shared_repo"], "owner/shared")
         self.assertEqual(event["replied_to_text"], "Earlier reply")
         self.assertEqual(event["text"], "What changed?")
@@ -204,6 +251,18 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(kwargs["reply_parameters"], {"message_id": 11})
         self.assertEqual(kwargs["text"], "Answer")
         self.assertFalse(self.bridge.run_next())
+
+    def test_general_relay_reply_uses_reply_parameters_without_thread_argument(self):
+        self.enable_relay()
+        update = self.update("@GroupBrainBot test", message_thread_id=1)
+        self.deliver(update)
+        message = self.relay_request.call_args.args[2]["message"]
+        self.assertEqual(json.loads(message.splitlines()[2])["message_thread_id"], 1)
+        self.assertEqual(self.state.enqueue_reply(self.relay_id(), "Answer", {CHAT}, self.now), 202)
+        self.assertTrue(self.bridge.run_next())
+        kwargs = self.telegram.call.call_args.kwargs
+        self.assertNotIn("message_thread_id", kwargs)
+        self.assertEqual(kwargs["reply_parameters"], {"message_id": update["message"]["message_id"]})
 
     def test_collaborator_reply_retries_without_blocking_commands(self):
         self.enable_relay()
