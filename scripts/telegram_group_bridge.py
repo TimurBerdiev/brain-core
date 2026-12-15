@@ -14,7 +14,6 @@ import unicodedata
 from datetime import datetime
 from http.server import HTTPServer
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
 
 from telegram_bridge import MAX_UPDATE_BYTES, RemoteError, Telegram, handler_for, request_json, shorten
 
@@ -24,7 +23,6 @@ KINDS = {"idea": "ideas", "task": "tasks", "decision": "decisions"}
 COMMAND = re.compile(r"^/([a-z]+)(?:@([A-Za-z0-9_]+))?(?:\s|$)")
 HANDLE = re.compile(r"[A-Za-z0-9_]{1,32}")
 UPDATES = ["message", "poll"]
-VIENNA = ZoneInfo("Europe/Vienna")
 RELAY_TTL = 86400
 MAX_COMMAND_TEXT = 1500
 DEFAULT_DEVIN_ORG = "org-77916ae30f2a4f9994268edbcbf3355e"
@@ -78,13 +76,12 @@ def quote(text):
 
 
 class Relay:
-    def __init__(self, session, org, key, reply_token, public_url, daily, user_daily, request=request_json):
+    def __init__(self, session, org, key, reply_token, public_url, request=request_json):
         if (not re.fullmatch(r"devin-[a-f0-9]{32}", session)
                 or not re.fullmatch(r"org-[a-f0-9]{32}", org) or not key
                 or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", reply_token) or reply_token == key
-                or not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?", public_url)
-                or daily < 1 or user_daily < 1):
-            raise ValueError("Relay requires a valid session, credentials and limits")
+                or not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?", public_url)):
+            raise ValueError("Relay requires a valid session, credentials and public URL")
         if key.startswith("apk_user_"):
             self.url = f"https://api.devin.ai/v1/session/{session}/message"
         else:
@@ -92,7 +89,6 @@ class Relay:
         self.headers = {"Authorization": f"Bearer {key}"}
         self.reply_auth = ("Bearer " + reply_token).encode()
         self.reply_url = public_url + "/cos/reply"
-        self.daily, self.user_daily = daily, user_daily
         self.request = request
 
     @classmethod
@@ -102,8 +98,7 @@ class Relay:
         if not key or not session:
             return None
         return cls(session, env.get("TGROUP_DEVIN_ORG_ID", DEFAULT_DEVIN_ORG), key, env["TGROUP_COS_REPLY_TOKEN"],
-                   env.get("TGROUP_PUBLIC_URL", DEFAULT_PUBLIC_URL), int(env.get("TGROUP_RELAY_DAILY_LIMIT", "40")),
-                   int(env.get("TGROUP_RELAY_USER_DAILY_LIMIT", "10")))
+                   env.get("TGROUP_PUBLIC_URL", DEFAULT_PUBLIC_URL))
 
     def forward(self, repo, relay_id, event):
         payload = {"shared_repo": repo, "group_title": event["title"], "chat_id": event["chat"],
@@ -181,10 +176,6 @@ class State:
                 id TEXT PRIMARY KEY, chat INTEGER NOT NULL, message INTEGER NOT NULL,
                 thread INTEGER, expires INTEGER NOT NULL, answered INTEGER NOT NULL DEFAULT 0
             );
-            CREATE TABLE IF NOT EXISTS budget (
-                day TEXT NOT NULL, actor INTEGER NOT NULL, used INTEGER NOT NULL, warned INTEGER NOT NULL,
-                PRIMARY KEY(day,actor)
-            );
             CREATE TABLE IF NOT EXISTS replies (
                 relay_id TEXT PRIMARY KEY, payload TEXT
             );
@@ -225,29 +216,15 @@ class State:
         with self.db:
             self.db.execute("DELETE FROM polls WHERE id=?", (poll_id,))
 
-    def reserve_relay(self, event, now, daily, user_daily):
-        day = datetime.fromtimestamp(now, VIENNA).date().isoformat()
-        user = event["sender"]["id"]
+    def reserve_relay(self, event, now):
         with self.db:
-            self.db.execute("DELETE FROM budget WHERE day < ?", (day,))
             self.db.execute("DELETE FROM replies WHERE NOT EXISTS "
                             "(SELECT 1 FROM relays WHERE id=replies.relay_id AND expires>?)", (now,))
             self.db.execute("DELETE FROM relays WHERE expires <= ?", (now,))
-            usage = {actor: (used, warned) for actor, used, warned in self.db.execute(
-                "SELECT actor,used,warned FROM budget WHERE day=? AND actor IN (0,?)", (day, user))}
-            for actor, limit in ((0, daily), (user, user_daily)):
-                used, warned = usage.get(actor, (0, 0))
-                if used >= limit:
-                    if not warned:
-                        self.db.execute("UPDATE budget SET warned=1 WHERE day=? AND actor=?", (day, actor))
-                    return None, not warned
-            for actor in (0, user):
-                self.db.execute("INSERT INTO budget VALUES (?,?,1,0) "
-                                "ON CONFLICT(day,actor) DO UPDATE SET used=used+1", (day, actor))
             relay_id = secrets.token_hex(12)
             self.db.execute("INSERT INTO relays(id,chat,message,thread,expires) VALUES (?,?,?,?,?)",
                             (relay_id, event["chat"], event["message"], event.get("thread"), now + RELAY_TTL))
-        return relay_id, False
+        return relay_id
 
     def enqueue_reply(self, relay_id, text, chats, now):
         with self.db:
@@ -379,11 +356,8 @@ class Group:
             if not self.relay or "sender" not in event:
                 self.send(event, text="Collaborator not connected yet.")
                 return
-            relay_id, warn = self.state.reserve_relay(event, self.clock(), self.relay.daily, self.relay.user_daily)
-            if relay_id:
-                self.relay.forward(self.brain.repo, relay_id, event)
-            elif warn:
-                self.send(event, text="Agent budget reached for today; commands still work.")
+            relay_id = self.state.reserve_relay(event, self.clock())
+            self.relay.forward(self.brain.repo, relay_id, event)
             return
         verb, argument = event["command"], event["argument"]
         if event.get("too_long"):
