@@ -139,6 +139,7 @@ def run_demo(ref, rex, timeout, authors):
             return None
 
         question = wait_for(blocked, deadline)
+        question = f"{question} (run {block[-12:]})"
         card = (f"### {question}\nOptions: Yes | No\n"
                 "Recommend: Yes, to try the round trip\n\n"
                 "- This records your choice in the task log. It doesn't change anything outside the demo.")

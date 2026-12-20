@@ -86,14 +86,24 @@ class BrainRexTests(unittest.TestCase):
         def owner_answers(_):
             self.assertEqual(labels, {"input-needed"})
             self.assertEqual(lease[7][1], "claim")
-            self.assertEqual(task.field(github(7), "Waiting on"), brain_rex.QUESTION)
             self.assertIn("Next: Keep this concurrent edit.", issue_body)
             card = slack_bridge.current_card(github(7), comments)
             self.assertEqual(card["options"], ["Yes", "No"])
+            self.assertEqual(task.field(github(7), "Waiting on"), card["question"])
+            card_id = comments[-1]["id"]
+            task.set_status(github(7), "ready")
+            comments.append({"user": {"login": "owner"}, "body": slack_bridge.format_reply_comment(
+                "answer", f"{brain_rex.QUESTION} (run {'0' * 12})", "Yes", "",
+            )})
+            self.assertIsNone(brain_rex.answer(7, card_id, card["question"], {"owner"}))
+            comments[-1]["body"] = slack_bridge.format_reply_comment(
+                "answer", brain_rex.QUESTION, "Yes", "",
+            )
+            self.assertIsNone(brain_rex.answer(7, card_id, card["question"], {"owner"}))
+            comments.pop()
             github(7, "/comments", "POST", {"body": slack_bridge.format_reply_comment(
                 "answer", card["question"], choice, "This note stays on GitHub.",
             )})
-            task.set_status(github(7), "ready")
 
         def update_lease(ref, verb, who, parent):
             self.assertEqual(parent, lease.get(ref, (None,))[0])
