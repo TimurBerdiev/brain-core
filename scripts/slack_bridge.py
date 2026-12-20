@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import task  # noqa: E402
 
 ANSWER = "<!-- answer -->"
+ANSWER_CHOICE = "<!-- choice -->"
 QUESTION = "<!-- question -->"
 SLACK_THREAD_RE = re.compile(r"<!--\s*slack-thread:\s*channel=([^\s>]+)\s+ts=([^\s>]+)\s*-->")
 SLACK_CARD_RE = re.compile(r"<!--\s*slack-card:\s*channel=([^\s>]+)\s+ts=([^\s>]+)\s*-->")
@@ -609,6 +610,8 @@ def _latest_comment_note(comments):
         if kind == "card":
             continue
         cleaned = re.sub(r"^\s*<!--\s*(?:answer|question)\s*-->\s*", "", body, count=1)
+        if kind == "answer":
+            cleaned = cleaned.removeprefix(ANSWER_CHOICE + "\n")
         cleaned = SLACK_REPLY_RE.sub("", cleaned).strip()
         if cleaned:
             return cleaned
@@ -903,6 +906,7 @@ def format_reply_comment(kind, question, choice, note, *, reply_ts=None, user=No
     marker = QUESTION if kind == "question" else ANSWER
     parts = [marker, _quote(question)]
     if kind == "answer" and choice:
+        parts.insert(1, ANSWER_CHOICE)
         parts.append(f"\n**{choice}**")
     if note:
         parts.append(f"\n{note.strip()}")

@@ -456,14 +456,22 @@ class ReplyWritebackTests(unittest.TestCase):
         self.assertEqual(res["choice"], "Yes")
         self.assertEqual(res["next_status"], "ready")
         self.assertEqual(len(posted), 1)
-        self.assertTrue(posted[0].startswith("<!-- answer -->\n> Ship Slack bridge?"))
+        self.assertTrue(posted[0].startswith("<!-- answer -->\n<!-- choice -->\n> Ship Slack bridge?"))
         self.assertIn("**Yes**", posted[0])
         self.assertIn("looks great", posted[0])
         self.assertIn("<!-- slack-reply: ts=10.99 -->", posted[0])
+        self.assertNotIn("<!-- choice -->", sb._latest_comment_note([{"body": posted[0]}]))
         self.assertEqual(status_calls, [(11, "ready")])
         self.assertEqual(paginate_calls, [True, True])
         self.assertFalse(dup["recorded"])
         self.assertTrue(dup["duplicate"])
+
+    def test_bold_note_does_not_write_choice_marker(self):
+        parsed = sb.parse_slack_reply("**Yes**", options=["Yes", "No"])
+        self.assertEqual(parsed, {"kind": "answer", "choice": "", "note": "**Yes**"})
+        body = sb.format_reply_comment(question="Ship?", **parsed)
+        self.assertTrue(body.startswith("<!-- answer -->\n> Ship?\n\n**Yes**"))
+        self.assertNotIn("<!-- choice -->", body)
 
     def test_write_reply_rejects_closed_and_non_input_needed_issues(self):
         for closed_or_other in (

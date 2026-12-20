@@ -127,15 +127,20 @@ class BrainRexTests(unittest.TestCase):
     def test_requires_current_card_and_trusted_button_answer(self):
         question = brain_rex.QUESTION
         card = {"id": 15, "body": f"<!-- card -->\n### {question}"}
-        answer = {"body": f"<!-- answer -->\n> {question}\n\n**Yes**", "user": {"login": "owner"}}
+        answer = {"body": f"<!-- answer -->\n<!-- choice -->\n> {question}\n\n**Yes**", "user": {"login": "owner"}}
+        note = {"body": f"<!-- answer -->\n> {question}\n\n**Yes**", "user": {"login": "owner"}}
         issue = {"state": "open", "labels": [{"name": "ready"}]}
         with (patch.object(task, "iapi", return_value=issue),
               patch.object(slack_bridge, "issue_comments") as comments):
+            comments.return_value = [card, answer]
+            self.assertEqual(brain_rex.answer(7, 15, question, {"owner"}), "Yes")
             for messages in (
                 [card],
                 [answer, card],
                 [{"id": 16, "body": card["body"]}, answer],
                 [card, {**answer, "user": {"login": "other"}}],
+                [card, note],
+                [card, {**note, "body": f"{note['body']}\n\n<!-- choice -->"}],
                 [card, {**answer, "body": f"<!-- answer -->\n> {question}\n\nFree-form note\n**Yes**"}],
                 [card, answer, {"body": "<!-- question -->\nCould we wait?"}],
             ):

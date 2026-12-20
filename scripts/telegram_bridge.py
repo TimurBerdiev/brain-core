@@ -809,7 +809,7 @@ class Inbox:
                 raise UnconfirmedAnswer()
             self.store.reserve_answer(key, operation, choice_hash)
             question = "\n".join(f"> {line}" for line in card["question"].splitlines())
-            body = f"<!-- answer -->\n{question}\n\n**{choice}**\n\n{marker}"
+            body = f"{slack_bridge.ANSWER}\n{slack_bridge.ANSWER_CHOICE}\n{question}\n\n**{choice}**\n\n{marker}"
             try:
                 self.github.api(f"/{number}/comments", "POST", {"body": body})
             except RemoteError as error:

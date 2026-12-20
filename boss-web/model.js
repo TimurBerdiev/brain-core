@@ -2,6 +2,7 @@ export const OPEN = ['input-needed', 'ready', 'on-hold', 'backlog'];
 export const MOVE_TO = ['ready', 'on-hold', 'backlog', 'done', 'dropped'];
 const LEGACY = new Map([['in-review', 'input-needed']]);
 const MARK = { card: '<!-- card -->', answer: '<!-- answer -->', question: '<!-- question -->' };
+const CHOICE_MARK = '<!-- choice -->';
 const lines = text => text.split(/\r\n|\n|\r/);
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
@@ -43,7 +44,10 @@ export function commentKind(body) {
 }
 
 export function commentText(body) {
-  return body.trimStart().slice(MARK[commentKind(body)]?.length ?? 0).trim();
+  const kind = commentKind(body);
+  const text = body.trimStart().slice(MARK[kind]?.length ?? 0);
+  const choiceHeader = `\n${CHOICE_MARK}\n`;
+  return (kind === 'answer' && text.startsWith(choiceHeader) ? text.slice(choiceHeader.length) : text).trim();
 }
 
 export function parseCard(text) {
@@ -88,8 +92,10 @@ export function statusChange(issue, status, waitingOn, checkAfter) {
 }
 
 const quote = text => lines(text).map(line => `> ${line}`).join('\n');
-export const answerComment = (question, choice, note) =>
-  `${MARK.answer}\n${quote(question)}\n\n${choice?.trim() ? `**${choice}**\n\n` : ''}${note.trim()}`.trim();
+export const answerComment = (question, choice, note) => {
+  const selected = Boolean(choice?.trim());
+  return `${MARK.answer}\n${selected ? `${CHOICE_MARK}\n` : ''}${quote(question)}\n\n${selected ? `**${choice}**\n\n` : ''}${note.trim()}`.trim();
+};
 export const questionComment = (question, text) => `${MARK.question}\n${quote(question)}\n\n${text.trim()}`;
 
 export function taskReposOf(yaml) {

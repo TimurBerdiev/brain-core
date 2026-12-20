@@ -20,6 +20,7 @@ val MOVE_TO = listOf("ready", "on-hold", "backlog", "done", "dropped")
 
 const val CARD_MARK = "<!-- card -->"
 const val ANSWER_MARK = "<!-- answer -->"
+private const val CHOICE_MARK = "<!-- choice -->"
 const val QUESTION_MARK = "<!-- question -->"
 
 data class Issue(
@@ -151,7 +152,9 @@ fun statusChange(issue: Issue, status: String, waitingOn: String? = null, checkA
 private fun quote(question: String) = question.lines().joinToString("\n") { "> $it" }
 
 fun answerComment(question: String, choice: String?, note: String): String = buildString {
-    append(ANSWER_MARK).append('\n').append(quote(question)).append("\n\n")
+    append(ANSWER_MARK).append('\n')
+    if (!choice.isNullOrBlank()) append(CHOICE_MARK).append('\n')
+    append(quote(question)).append("\n\n")
     if (!choice.isNullOrBlank()) append("**").append(choice).append("**\n\n")
     if (note.isNotBlank()) append(note.trim()).append('\n')
 }.trim()

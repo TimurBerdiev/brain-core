@@ -66,7 +66,10 @@ test('latest unanswered card, fallback, and outbound comment format', () => {
   const question = questionComment('Launch?', '  What time? ');
   assert.equal(question, '<!-- question -->\n> Launch?\n\nWhat time?');
   assert.equal(currentCard(issue, [...comments, { body: question }]).question, 'A quick question');
-  assert.equal(answerComment('Launch?\nToday?', 'Today', ' OK '), '<!-- answer -->\n> Launch?\n> Today?\n\n**Today**\n\nOK');
+  const selected = answerComment('Launch?\nToday?', 'Today', ' OK ');
+  assert.equal(selected, '<!-- answer -->\n<!-- choice -->\n> Launch?\n> Today?\n\n**Today**\n\nOK');
+  assert.equal(commentText(selected), '> Launch?\n> Today?\n\n**Today**\n\nOK');
+  assert.equal(answerComment('Launch?', null, '**Yes**'), '<!-- answer -->\n> Launch?\n\n**Yes**');
 });
 
 test('assignee and workstream filters are for the queue, not search', () => {

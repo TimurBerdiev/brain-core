@@ -128,8 +128,9 @@ class Fixture:
             next_step = issue["body"].partition("## Next\n")[2].strip()
             if not answer or not next_step:
                 raise SystemExit("Claimed work has no answer or Next checkpoint")
+            answer_text = answer.removeprefix("<!-- answer -->").removeprefix("\n<!-- choice -->\n").strip()
             task.iapi(number, "/comments", "POST", {"body": f"Resumed as `{WORKER}` after reading:\n\n"
-                       f"{answer.removeprefix('<!-- answer -->').strip()}\n\n**Next:** {next_step}"})
+                       f"{answer_text}\n\n**Next:** {next_step}"})
             return {"number": number, "worker": WORKER, "answer": answer, "next": next_step}
 
 
