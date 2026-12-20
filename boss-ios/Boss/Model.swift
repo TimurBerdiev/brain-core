@@ -12,6 +12,7 @@ let MOVE_TO = ["ready", "on-hold", "backlog", "done", "dropped"]
 
 let CARD_MARK = "<!-- card -->"
 let ANSWER_MARK = "<!-- answer -->"
+private let CHOICE_MARK = "<!-- choice -->"
 let QUESTION_MARK = "<!-- question -->"
 
 struct Issue: Codable, Hashable, Identifiable {
@@ -197,7 +198,9 @@ func statusChange(_ issue: Issue, _ status: String, waitingOn: String? = nil, ch
 private func quote(_ q: String) -> String { lines(q).map { "> \($0)" }.joined(separator: "\n") }
 
 func answerComment(_ question: String, choice: String?, note: String) -> String {
-    var s = ANSWER_MARK + "\n" + quote(question) + "\n\n"
+    var s = ANSWER_MARK + "\n"
+    if let c = choice, !c.trimmed.isEmpty { s += CHOICE_MARK + "\n" }
+    s += quote(question) + "\n\n"
     if let c = choice, !c.trimmed.isEmpty { s += "**\(c)**\n\n" }
     if !note.trimmed.isEmpty { s += note.trimmed + "\n" }
     return s.trimmed

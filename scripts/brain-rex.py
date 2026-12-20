@@ -101,10 +101,11 @@ def answer(ref, card_id, question, authors):
         return None
     _, comment = decisions[0]
     author = (comment.get("user") or {}).get("login", "").lower()
-    lines = [line.strip() for line in comment["body"].splitlines() if line.strip()]
-    if author in authors and len(lines) >= 3 and lines[1] == f"> {question}":
-        return {"**Yes**": "Yes", "**No**": "No"}.get(lines[2])
-    return None
+    lines = comment["body"].lstrip().splitlines()
+    if author not in authors or lines[:3] != [slack_bridge.ANSWER, slack_bridge.ANSWER_CHOICE, f"> {question}"]:
+        return None
+    selected = next((line.strip() for line in lines[3:] if line.strip()), None)
+    return {"**Yes**": "Yes", "**No**": "No"}.get(selected)
 
 
 def require_claim(ref, who):

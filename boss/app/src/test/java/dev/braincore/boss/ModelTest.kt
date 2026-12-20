@@ -72,8 +72,9 @@ class ModelTest {
     }
 
     @Test fun answerQuotesTheQuestion() {
-        assertEquals("<!-- answer -->\n> Default?\n\n**Pop**\n\nmake it bigger", answerComment("Default?", "Pop", "make it bigger"))
+        assertEquals("<!-- answer -->\n<!-- choice -->\n> Default?\n\n**Pop**\n\nmake it bigger", answerComment("Default?", "Pop", "make it bigger"))
         assertEquals("<!-- answer -->\n> Default?\n\nonly a note", answerComment("Default?", null, "only a note"))
+        assertEquals("<!-- answer -->\n> Default?\n\n**Yes**", answerComment("Default?", null, "**Yes**"))
         assertEquals("<!-- question -->\n> Default?\n\nwhy not Bar?", questionComment("Default?", " why not Bar? "))
     }
 

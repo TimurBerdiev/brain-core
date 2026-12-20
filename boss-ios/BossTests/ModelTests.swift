@@ -49,8 +49,9 @@ final class ModelTests: XCTestCase {
     }
 
     func testAnswerAndQuestionComments() {
-        XCTAssertEqual(answerComment("Which?\nReally?", choice: "B", note: " soon "), "\(ANSWER_MARK)\n> Which?\n> Really?\n\n**B**\n\nsoon")
+        XCTAssertEqual(answerComment("Which?\nReally?", choice: "B", note: " soon "), "\(ANSWER_MARK)\n<!-- choice -->\n> Which?\n> Really?\n\n**B**\n\nsoon")
         XCTAssertEqual(answerComment("Which?", choice: nil, note: "neither"), "\(ANSWER_MARK)\n> Which?\n\nneither")
+        XCTAssertEqual(answerComment("Which?", choice: nil, note: "**Yes**"), "\(ANSWER_MARK)\n> Which?\n\n**Yes**")
         XCTAssertEqual(questionComment("Which?", "why B?"), "\(QUESTION_MARK)\n> Which?\n\nwhy B?")
     }
 

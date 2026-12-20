@@ -406,7 +406,7 @@ class InboxTests(unittest.TestCase):
         self.assertFalse(self.inbox.run_next())
         self.assertEqual(len(self.gh.comments[12]), 2)
         body = self.gh.comments[12][-1]["body"]
-        self.assertRegex(body, r"(?s)^<!-- answer -->\n> Ship it\?\n\n\*\*Ship\*\*\n\n<!-- telegram-reply: [a-f0-9]{32} -->$")
+        self.assertRegex(body, r"(?s)^<!-- answer -->\n<!-- choice -->\n> Ship it\?\n\n\*\*Ship\*\*\n\n<!-- telegram-reply: [a-f0-9]{32} -->$")
         updated = self.gh.issues[12]
         self.assertEqual(task.labels(updated), {"ready", "p1", "ws:boss"})
         self.assertEqual(updated["body"], "## Next\n\nShip the patch.\n")
