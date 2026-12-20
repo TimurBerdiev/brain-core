@@ -69,6 +69,8 @@ class BrainRexTests(unittest.TestCase):
             if sub == "/comments" and method == "POST":
                 comment = {"id": len(comments) + 1, "body": data["body"], "user": {"login": "owner"}}
                 comments.append(comment)
+                if data["body"].startswith(task.CARD):
+                    issue_body += "\nNext: Keep this concurrent edit."
                 return comment
             if sub == "/labels" and method == "POST":
                 labels.update(data["labels"])
@@ -85,6 +87,7 @@ class BrainRexTests(unittest.TestCase):
             self.assertEqual(labels, {"input-needed"})
             self.assertEqual(lease[7][1], "claim")
             self.assertEqual(task.field(github(7), "Waiting on"), brain_rex.QUESTION)
+            self.assertIn("Next: Keep this concurrent edit.", issue_body)
             card = slack_bridge.current_card(github(7), comments)
             self.assertEqual(card["options"], ["Yes", "No"])
             github(7, "/comments", "POST", {"body": slack_bridge.format_reply_comment(

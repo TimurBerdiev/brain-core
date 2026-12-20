@@ -144,10 +144,12 @@ def run_demo(ref, rex, timeout, authors):
                 "- This records your choice in the task log. It doesn't change anything outside the demo.")
         question, card = task.validate_card(card)
         require_claim(ref, who)
-        issue = task.iapi(ref)
-        if not ready_task(issue):
+        if not ready_task(task.iapi(ref)):
             raise RuntimeError("Brain task is no longer ready for the card")
         card_id = task.iapi(ref, "/comments", "POST", {"body": f"{task.CARD}\n{card}"})["id"]
+        issue = task.iapi(ref)
+        if not ready_task(issue):
+            raise RuntimeError("Brain task changed while posting the card")
         task.set_status(issue, "input-needed", waiting_on=question)
         task.sync_slack_todo(ref)
 
